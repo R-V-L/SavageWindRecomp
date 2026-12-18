@@ -19,7 +19,19 @@ image = bytearray(module.image)
 image_path = pathlib.Path('build/s9-cpp/patches-image.bin')
 image_path.write_bytes(image)
 def compare(active_sites, names, label):
-    gen = SimpleNamespace(nso=SimpleNamespace(image=image), base=game_sites.MAIN_BASE, sites=active_sites)
+    def lift(a):
+        w = struct.unpack_from('<I', image, a - game_sites.MAIN_BASE)[0]
+        if (w & 0x7C000000) == 0x14000000:
+            target = a + game_sites.sext(w & 0x3FFFFFF, 26) * 4
+        elif (w & 0x7E000000) == 0x34000000 or (w & 0xFF000010) == 0x54000000:
+            target = a + game_sites.sext((w >> 5) & 0x7FFFF, 19) * 4
+        elif (w & 0x7E000000) == 0x36000000:
+            target = a + game_sites.sext((w >> 5) & 0x3FFF, 14) * 4
+        else:
+            raise AssertionError(f'unsupported branch at {a:#x}: {w:08x}')
+        return SimpleNamespace(target=target)
+    gen = SimpleNamespace(nso=SimpleNamespace(image=image), base=game_sites.MAIN_BASE,
+                          sites=active_sites, lift=lift, lifter=SimpleNamespace(sc=True))
     commands = [str(len(active_sites))] + [f'{name} {value:x}' for name, value in active_sites.items()]
     expected = []
     for name in names:

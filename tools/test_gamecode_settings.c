@@ -3,6 +3,7 @@
 #include "../runtime/language.h"
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,10 @@ const char *rt_data_root(void) { return ""; }
 bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
 bool fsr3_upscaler_enabled(void) { return false; }
+float winsize_refresh_rate(void) { return 60.0f; }
+bool rtr_supported(void) { return false; }
+uint64_t rt_log_bytes;
+void rt_log_capped(void) {}
 
 int main(int argc, char **argv) {
     assert(argc == 5);

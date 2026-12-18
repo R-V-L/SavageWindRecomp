@@ -186,9 +186,12 @@ struct Emitter {
             out.push_back("void " + fn(entry) + "(Cpu *c) {");
             out.push_back("    FN_ENTER(" + hx(entry) + ");");
         }
-        auto jump = [&](U t) {
-            if (t >= entry && t < end)
-                return "goto " + label(t) + ";";
+        auto jump = [&](U t, size_t index) {
+            if (t >= entry && t < end) {
+                bool back = t <= entry + U(4 * index);
+                std::string pre = back ? "if (__builtin_expect(c->preempt, 0)) rt_loop_preempt(c); " : "";
+                return pre + "goto " + label(t) + ";";
+            }
             if (!d.in_text(t))
                 return "c->pc = " + hx(t) + "; __attribute__((musttail)) return rt_dispatch(c);";
             refs.insert(t);
@@ -196,21 +199,24 @@ struct Emitter {
         };
         std::string last;
         for (U a = entry; a < end; a += 4) {
+            size_t index = (size_t)((a - entry) / 4);
             auto i = instruction(d.word(a), a);
             if (all || scan.labels.count(a))
                 out.push_back(label(a) + ":;");
             auto patch = patches.find(a);
             if (patch != patches.end()) {
-                out.push_back("    " + apply_patch(patch_context, patch->second, a));
+                std::string text = apply_patch(patch_context, patch->second, a);
+                text = std::regex_replace(text, std::regex("\\bsp_\\b"), "c->sp");
+                out.push_back("    " + text);
                 last = "op";
                 continue;
             }
             if (i.kind == "op" || i.kind == "trap")
                 out.push_back("    " + i.code);
             else if (i.kind == "b")
-                out.push_back("    " + jump(i.target));
+                out.push_back("    " + jump(i.target, index));
             else if (i.kind == "bcond")
-                out.push_back("    if (" + i.cond + ") { " + jump(i.target) + " }");
+                out.push_back("    if (" + i.cond + ") { " + jump(i.target, index) + " }");
             else if (i.kind == "bl") {
                 U t = i.target;
                 if (setjmps.count(t)) {
@@ -234,7 +240,7 @@ struct Emitter {
                 if (it != scan.tables.end() && !it->second.empty()) {
                     std::string line = "    switch (" + i.code + ") { ";
                     for (U t : it->second)
-                        line += "case " + hx(t) + ": " + jump(t) + " ";
+                        line += "case " + hx(t) + ": " + jump(t, index) + " ";
                     line += "default: break; }";
                     out.push_back(line);
                     out.push_back("    c->pc = " + i.code + "; " +
@@ -249,7 +255,7 @@ struct Emitter {
             last = i.kind;
         }
         if (last != "b" && last != "br" && last != "ret" && last != "trap")
-            out.push_back(end < d.hi ? "    " + jump(end) : "    rt_udf(c, " + hx(end) + ");");
+            out.push_back(end < d.hi ? "    " + jump(end, (size_t)((end - entry) / 4)) : "    rt_udf(c, " + hx(end) + ");");
         if (all) {
             out.push_back("L_dispatch:");
             std::string line = "    switch (c->pc) { ";

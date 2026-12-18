@@ -191,6 +191,12 @@ static Result for_module(const Nso &nso, U base, bool allow_unsupported = false,
     std::set<std::string> optional;
     for (const auto &group : optional_groups)
         optional.insert(group.begin(), group.end());
+    auto opt_two = [](const std::string &name) {
+        for (const char *entry : opt_two_sites)
+            if (name == entry)
+                return true;
+        return false;
+    };
     std::vector<std::string> problems;
     Main main{nso, base};
     for (const auto &site : definitions) {
@@ -202,6 +208,12 @@ static Result for_module(const Nso &nso, U base, bool allow_unsupported = false,
             hits = located.second;
         } catch (const std::exception &e) {
             problems.push_back(std::string(site.name) + ": " + e.what());
+            continue;
+        }
+        if (opt_two(site.name) && (!found || (table && table->count(site.name) &&
+                table->find(site.name)->second != *found))) {
+            if (log)
+                log("game_sites: " + std::string(site.name) + ": spike signature did not match");
             continue;
         }
         std::optional<U> expected;

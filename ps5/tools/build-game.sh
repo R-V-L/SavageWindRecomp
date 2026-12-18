@@ -152,6 +152,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/improved_horse.c runtime/items.c runtime/ksync.c runtime/mods.c runtime/music_volume.c \
     runtime/place_display.c runtime/prof.c runtime/prof_sampler.c runtime/quick_drop.c runtime/quick_drop_action.c \
     runtime/quick_inventory_sort.c runtime/quick_replace.c runtime/rupees.c runtime/shrine_sensor.c runtime/sure_footed.c \
+    runtime/menu_wrap.c \
     runtime/ui_layout.c runtime/weather.c \
     runtime/benchmark_ps5.c runtime/dispatch.c runtime/fnprof.c runtime/frametime.c runtime/ipc.c runtime/kernel.c \
     runtime/loader.c runtime/imageload.c \

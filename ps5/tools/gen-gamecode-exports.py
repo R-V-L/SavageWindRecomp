@@ -40,7 +40,7 @@ def emitted_names():
         text = re.sub(r'"\s*"', '', text)
         names.update(re.findall(r'\brt_[A-Za-z0-9_]+', text))
     # These helpers are static inline in the game code headers, never external relocations.
-    names.difference_update(('rt_fpcr_write', 'rt_fsub_s'))
+    names.difference_update(('rt_fpcr_write', 'rt_fsub_s', 'rt_vf32', 'rt_fcmp_s'))
     for line in (ROOT / 'runtime/hle/hle_symbols.txt').read_text().splitlines():
         name = line.strip()
         if name and not name.startswith('#'):

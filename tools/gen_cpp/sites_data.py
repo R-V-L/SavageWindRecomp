@@ -34,6 +34,9 @@ def emit():
     print('};\nstatic const std::vector<std::vector<std::string>> optional_groups = {')
     for group in game_sites.OPTIONAL_GROUPS:
         print('    {' + ', '.join(map(q, group)) + '},')
+    print('};\nstatic const char *const opt_two_sites[] = {')
+    for name in game_sites.OPT_TWO_SITES:
+        print(f'    {q(name)},')
     print('};\nstatic const std::map<std::string, std::map<std::string, U>> known = {')
     for version, entries in game_sites.KNOWN.items():
         print(f'    {{{q(version)}, {{')

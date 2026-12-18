@@ -52,9 +52,11 @@ std::vector<std::string> local_body(U entry, U end, const Scan &scan, std::set<U
     const size_t label_index = n + 1;
     auto jump = [&](U t, size_t i) {
         if (t >= entry && t < end) {
-            if (t <= entry + 4 * i)
-                return std::string("__asm__ volatile(\"\" ::: \"memory\"); goto ") + label(t) + ";";
-            return std::string("goto ") + label(t) + ";";
+            bool back = t <= entry + 4 * i;
+            std::string pre = back ? "if (__builtin_expect(c->preempt, 0)) rt_loop_preempt(c); " : "";
+            if (back)
+                return std::string("__asm__ volatile(\"\" ::: \"memory\"); ") + pre + "goto " + label(t) + ";";
+            return pre + "goto " + label(t) + ";";
         }
         if (!d.in_text(t))
             return publish(i) + spill + "c->pc = " + hx(t) + "; __attribute__((musttail)) return rt_dispatch(c);";

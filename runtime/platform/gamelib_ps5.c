@@ -11,7 +11,7 @@
 #ifdef GAMECODE_CONSOLE
 #include "../gamecode_link.h"
 
-static GameLibTables tables = {GAMELIB_ABI, GAMELIB_ID, NULL, NULL, NULL, NULL, NULL};
+static GameLibTables tables = {GAMELIB_ABI, GAMELIB_ID, NULL, NULL, NULL, NULL, NULL, NULL};
 
 void ps5_gamelib_set_image(const GameLinkImage *image) {
     tables.modules = image->game_modules;
@@ -42,7 +42,7 @@ const char *g_game_version = "";
 #ifndef GAMECODE_CONSOLE
 static const GameLibTables tables = {
     GAMELIB_ABI, GAMELIB_ID, game_modules, &game_module_count,
-    game_version, game_sites, &game_site_count
+    game_version, game_sites, &game_site_count, NULL
 };
 #endif
 static bool loaded;
@@ -89,6 +89,7 @@ bool gamelib_present(const char *game_dir) { (void)game_dir; return tables.nmodu
 bool gamelib_present(const char *game_dir) { (void)game_dir; return game_module_count != 0; }
 #endif
 bool gamelib_compat(void) { return false; }
+// PS5 game code is the fixed x86-64-v3 target (FMA instructions, no compatible target to switch): nothing to sync.
 void gamelib_sync(void) {}
 const char *gamelib_id(void) { return GAMELIB_ID; }
 const char *gamelib_cpu_problem(void) { return NULL; } // PS5 is the fixed x86-64-v3 target.

@@ -4,18 +4,512 @@ static uint64_t _sub_sp(uint64_t n)
 {
     return (3506439167 | (n << 10));
 }
+static std::string _frustum_load(const PatchContext &ctx, uint64_t a,
+                                 uint64_t word_, uint64_t r0, uint64_t r1, const std::string &what)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    auto k = ((what == std::string("lr")) ? 0 : 2);
+    return (std::string("{ extern void rt_frustum(uint64_t, float *); float f[4]"
+            "; rt_frustum(c->x[0], f); union { float f; uint32_t u; "
+            "} p0 = { f[") +
+        to_text(k) +
+        std::string("] }, p1 = { f[") +
+        to_text((k + 1)) +
+        std::string("] }; c->v[") +
+        to_text(r0) +
+        std::string("] = p0.u; c->v[") +
+        to_text(r1) +
+        std::string("] = p1.u; }  /* ") +
+        hex(a) +
+        std::string(": ldp s") +
+        to_text(r0) +
+        std::string(", s") +
+        to_text(r1) +
+        std::string(", [x0, #") +
+        hex(((what == std::string("lr")) ? 168 : 160)) +
+        std::string("] (frustum matrix) */"));
+}
+static std::string _cam_reverse(const PatchContext &ctx, uint64_t a,
+                                 uint64_t axis)
+{
+    auto w = word(ctx, a);
+    validate(((w >> 26) == 37), a, word(ctx, a));
+    auto t = (a + (sext((w & 67108863), 26) * 4));
+    return (std::string("{ extern void f_") +
+        hex(t).substr(2) +
+        std::string("(Cpu *); extern void rt_cam_reverse(int, int); c->x[30]"
+            " = ") +
+        hex((a + 4)) +
+        std::string("ull; f_") +
+        hex(t).substr(2) +
+        std::string("(c); rt_cam_reverse(") +
+        to_text(axis) +
+        std::string(", (int)(c->x[0] & 1)); }  /* ") +
+        hex(a) +
+        std::string(": bl ") +
+        hex(t) +
+        std::string(" (camera controller: ") +
+        to_text(std::string(1, "XY"[axis])) +
+        std::string("-axis inverted) */"));
+}
+static std::string _pc_map_focus(const PatchContext &ctx, uint64_t a,
+                                 bool position)
+{
+    auto expected = (position ? _sub_sp(48) : 2847833085);
+    validate((word(ctx, a) == expected), a, word(ctx, a));
+    auto prologue = (position ? std::string("c->sp -= 0x30;") : std::string("c->sp -= 0x20; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c"
+            "->x[30]);"));
+    return (std::string("{ extern int rt_pc_map_focus(Cpu *, int); if (rt_pc_map"
+            "_focus(c, ") +
+        to_text(static_cast<int>(position)) +
+        std::string(")) return; ") +
+        to_text(prologue) +
+        std::string(" }"));
+}
+static std::string _grass_fade(const PatchContext &ctx, uint64_t a,
+                                 uint64_t base, uint64_t off)
+{
+    auto want = ((3170893824 | ((off / 4) << 10)) | (base << 5));
+    validate((word(ctx, a) == want), a, word(ctx, a));
+    auto fn = ((off == 576) ? std::string("rt_grass_fade_blades") : std::string("rt_grass_fade_quads"));
+    return (std::string("{ extern uint32_t ") +
+        to_text(fn) +
+        std::string("(uint64_t, uint32_t); ST32(c->x[") +
+        to_text(base) +
+        std::string("] + ") +
+        hex(off) +
+        std::string(", ") +
+        to_text(fn) +
+        std::string("(c->x[") +
+        to_text(base) +
+        std::string("] + ") +
+        hex(off) +
+        std::string(" - ") +
+        hex(((off == 576) ? 226280 : 327096)) +
+        std::string(", (uint32_t)c->v[0])); }  /* ") +
+        hex(a) +
+        std::string(": str s0, [x") +
+        to_text(base) +
+        std::string(", #") +
+        hex(off) +
+        std::string("] (grass: its fades' camera scale) */"));
+}
+static std::string _opt_two_callback(const PatchContext &ctx, uint64_t a, uint64_t which)
+{
+    validate((word(ctx, a) == 3111563272), a, word(ctx, a));
+    return (std::string("{ extern int rt_opt_two_callback(uint64_t, uint64_t, in"
+            "t); if (rt_opt_two_callback(c->x[0], c->x[1], ") +
+        to_text(which) +
+        std::string(")) return; c->x[8] = LD32(c->x[0] + 0x36b0); }"));
+}
+static std::string _opt_two_control(const PatchContext &ctx, uint64_t a, bool initial)
+{
+    validate((word(ctx, a) == (initial ? 4181721441 : 4181721385)), a, word(ctx, a));
+    auto expr = (initial ? std::string("c->x[20]") : std::string("c->x[9] - 0x28"));
+    auto reg = (initial ? 1 : 9);
+    auto field = (initial ? 11 : 9);
+    return (std::string("{ extern uint64_t rt_opt_two_control(uint64_t); uint64_"
+            "t b = rt_opt_two_control(") +
+        to_text(expr) +
+        std::string("); c->x[") +
+        to_text(reg) +
+        std::string("] = b ? b : LD64(c->x[") +
+        to_text(field) +
+        std::string("]); }"));
+}
+static std::string _pause_upgrade(const PatchContext &ctx, uint64_t a, uint64_t flag, uint64_t value)
+{
+    validate((word(ctx, a) == (961151592 | ((flag & 1) << 10))), a, word(ctx, a));
+    return (std::string("{ extern int rt_pause_ach_button(void); c->x[8] = rt_pa"
+            "use_ach_button() ? ") +
+        to_text(value) +
+        std::string(" : LD8(c->x[19] + ") +
+        hex(flag) +
+        std::string("); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x19, #") +
+        hex(flag) +
+        std::string("] (pause System page: the upgrade button) */"));
+}
+static std::string _title_version_text(const PatchContext &ctx, uint64_t a, uint64_t reg, uint64_t word_)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_title_version_text(uint64_t); c->x"
+            "[2] = rt_title_version_text(LD64(c->x[") +
+        to_text(reg) +
+        std::string("] + 0x108)); }  /* ") +
+        hex(a) +
+        std::string(": ldr x2, [x") +
+        to_text(reg) +
+        std::string(", #0x108] (the title screen's version line) */"));
+}
+static std::string _game_heap_grow(const PatchContext &ctx, uint64_t a, uint64_t word_, uint64_t reg, uint64_t size, const std::string & fn = std::string("rt_game_heap_grow"))
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ extern uint64_t ") +
+        to_text(fn) +
+        std::string("(uint64_t); c->x[") +
+        to_text(reg) +
+        std::string("] = ") +
+        to_text(fn) +
+        std::string("(") +
+        hex(size) +
+        std::string("); }  /* ") +
+        hex(a) +
+        std::string(": mov w") +
+        to_text(reg) +
+        std::string(", #") +
+        hex(size) +
+        std::string(" */"));
+}
+static std::string _game_resource_heap(const PatchContext &ctx, uint64_t a, uint64_t word_, uint64_t off, uint64_t which)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_resource_heap(uint32_t, int);"
+            " c->x[8] = rt_game_resource_heap(LD32(c->x[20] + ") +
+        hex(off) +
+        std::string("), ") +
+        to_text(which) +
+        std::string("); }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x20, #") +
+        hex(off) +
+        std::string("] */"));
+}
+static std::string _game_heap_pick(const PatchContext &ctx, uint64_t a, uint64_t word_, uint64_t reg, uint64_t size, uint64_t more)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_heap_pick(uint64_t, uint64_t)"
+            "; c->x[") +
+        to_text(reg) +
+        std::string("] = rt_game_heap_pick(") +
+        hex(size) +
+        std::string(", ") +
+        hex(more) +
+        std::string("); }  /* ") +
+        hex(a) +
+        std::string(": ") +
+        hex(size) +
+        std::string(" */"));
+}
+static std::string _battle_info(const PatchContext &ctx, uint64_t a, uint64_t which)
+{
+    auto w = word(ctx, a);
+    std::string load;
+    if ((w == 2839553064)) {
+        load = std::string("c->x[8] = LD64(c->x[1]); c->x[9] = LD64(c->x[1] + 8);");
+    } else {
+        validate((w == 3107979304), a, word(ctx, a));
+        load = std::string("c->x[8] = LD32(c->x[1]);");
+    }
+    return (std::string("{ extern void rt_battle_info(int, int32_t); ") +
+        to_text(load) +
+        std::string(" rt_battle_info(") +
+        to_text(which) +
+        std::string(", (int32_t)c->x[8]); }  /* ") +
+        hex(a) +
+        std::string(": the battle info's count (enemies in battle: Cheats) *"
+            "/"));
+}
+static std::string _act_query(const PatchContext &ctx, uint64_t a, uint64_t kind)
+{
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return (std::string("{ extern int rt_act_query(int, uint64_t, uint64_t, uint"
+            "64_t, uint64_t); int r = rt_act_query(") +
+        to_text(kind) +
+        std::string(", c->x[0], c->x[1], c->x[30], ") +
+        hex(ctx.sites.at(std::string("act_masks"))) +
+        std::string("ull); if (r >= 0) { c->x[0] = (uint64_t)r; return; } ui"
+            "nt64_t ea = c->sp - 0x20; ST64(ea, c->x[29]); ST64(ea +"
+            " 8, c->x[30]); c->sp = ea; }  /* ") +
+        hex(a) +
+        std::string(": stp x29, x30, [sp, #-0x20]! (") +
+        to_text((kind ? std::string("pressed") : std::string("held"))) +
+        std::string(" query of an action) */"));
+}
+static std::string _dialogue_fast_tick(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 520095776), a, word(ctx, a));
+    auto add = std::string("fp_op_s(c, FOP_ADD, 1, 1, 1);");
+    auto fma = std::string("fp_fma_s(c, 0, 0, 0, 1, 0, 2);");
+    return (std::string("{ extern int rt_dialogue_fast(uint64_t); __uint128_t sa"
+            "ved = c->v[1]; if (rt_dialogue_fast(c->x[19])) { ") +
+        to_text(add) +
+        std::string(" } ") +
+        to_text(fma) +
+        std::string(" c->v[1] = saved; }"));
+}
+static std::string _dialogue_reveal(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4278190111) == 872415252), a, word(ctx, a));
+    auto guards = std::vector<uint64_t>{962472553, 1895829823, 962471528, 2051016960, 446633960, 1895830847};
+    validate((([&]() { std::vector<uint64_t> _v; for (uint64_t i = 0; i < guards.size(); ++i) { _v.push_back(word(ctx, ((a + 4) + (i * 4)))); } return _v; }()) == guards), a, word(ctx, a));
+    auto target = lift_target(ctx, a);
+    return (std::string("{ extern int rt_dialogue_instant(void); uint64_t d = c-"
+            ">x[19]; uint32_t kind = LD8(d + 0x78a); if (rt_dialogue"
+            "_instant() && kind != 5 && (kind != 4 || LD8(d + 0x789)"
+            ") && !LD8(d + 0x788)) { ST8(c->x[0] + 0x60, 2); uint64_"
+            "t other = LD64(d + 0x320); if (other) ST8(other + 0x60,"
+            " 2); } if (!(uint32_t)c->x[20]) goto L_") +
+        hex(target).substr(2) +
+        std::string("; }"));
+}
+static std::string _ui_layout_draw(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4227858432) == 335544320), a, word(ctx, a));
+    auto target = (a + (sext((w & 67108863), 26) * 4));
+    validate((target == ctx.sites.at(std::string("ui_layout_native"))), a, word(ctx, a));
+    auto gates = std::vector<uint64_t>{960757768, 1895825695, 960759817, 960755722, 960756747, 2051021088, 2051017028, 2051152228};
+    validate((([&]() { std::vector<uint64_t> _v; for (uint64_t i = 0; i < gates.size(); ++i) { _v.push_back(word(ctx, (target + (i * 4)))); } return _v; }()) == gates), a, word(ctx, a));
+    auto fn = patch_fn(ctx, std::string("ui_layout_native"));
+    return (std::string("{ extern void ") +
+        to_text(fn) +
+        std::string("(Cpu *); extern void rt_ui_layout_draw(Cpu *, void (*)("
+            "Cpu *)); rt_ui_layout_draw(c, ") +
+        to_text(fn) +
+        std::string("); return; }"));
+}
+static std::string _ui_layout_pane(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960585736), a, word(ctx, a));
+    auto fn = patch_fn(ctx, std::string("ui_layout_pane"));
+    return (std::string("{ extern void ") +
+        to_text(fn) +
+        std::string("(Cpu *); extern _Bool rt_ui_layout_pane_draw(Cpu *, voi"
+            "d (*)(Cpu *)); if (rt_ui_layout_pane_draw(c, ") +
+        to_text(fn) +
+        std::string(")) return; c->x[8] = LD8(c->x[0] + 0x58); }"));
+}
+static std::string _cjk_font_size(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1393573121), a, word(ctx, a));
+    return std::string("{ extern uint32_t rt_cjk_font_scale(void); uint32_t sca"
+            "le = rt_cjk_font_scale(); uint32_t size = (uint32_t)c->"
+            "x[8] * scale; c->x[1] = size << 16; }");
+}
+static std::string _cjk_font_bin(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2101374849), a, word(ctx, a));
+    return std::string("{ extern uint32_t rt_cjk_font_scale(void); uint64_t ea "
+            "= c->x[28] + 0x36ull; uint32_t scale = rt_cjk_font_scal"
+            "e(); c->v[1] = (__uint128_t)((uint32_t)LD16(ea) * scale"
+            "); }");
+}
+static std::string _cjk_font_quad(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 759308587), a, word(ctx, a));
+    return std::string("{ extern uint32_t rt_cjk_font_scale(void); uint64_t ea "
+            "= c->x[9] + 16; uint32_t u_s11 = LD32(ea); uint32_t u_s"
+            "8 = LD32(ea + 4); uint32_t scale = rt_cjk_font_scale();"
+            " if (scale > 1) { float f_s11, f_s8; memcpy(&f_s11, &u_"
+            "s11, 4); memcpy(&f_s8, &u_s8, 4); f_s11 /= (float)scale"
+            "; f_s8 /= (float)scale; memcpy(&u_s11, &f_s11, 4); memc"
+            "py(&u_s8, &f_s8, 4); } c->v[11] = (__uint128_t)u_s11; c"
+            "->v[8] = (__uint128_t)u_s8; }");
+}
+static std::string _cjk_font_evict_width(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2034266657), a, word(ctx, a));
+    return std::string("{ c->x[1] = (uint32_t)LD16(c->x[17] + 0x34ull); }");
+}
+static std::string _cjk_font_evict_prev(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2034266178), a, word(ctx, a));
+    return std::string("{ c->x[2] = (uint32_t)LD16(c->x[2] + 0x34ull); }");
+}
+static std::string _cjk_font_evict_tail(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2034266409), a, word(ctx, a));
+    return std::string("{ c->x[9] = (uint32_t)LD16(c->x[9] + 0x34ull); }");
+}
+static std::string _quick_sort_enter(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4229763048), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_inventory_sort_begin(Cpu *); rt_"
+            "quick_inventory_sort_begin(c); extern void rt_quick_dro"
+            "p_begin(Cpu *); rt_quick_drop_begin(c); uint64_t ea = c"
+            "->sp - 0x30; ST64(ea, (uint64_t)c->v[8]); c->sp = ea; }");
+}
+static std::string _quick_sort_menu(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_drop_menu(Cpu *); rt_quick_drop_"
+            "menu(c); extern void rt_quick_inventory_sort_menu(Cpu *"
+            "); rt_quick_inventory_sort_menu(c); uint64_t ea = c->sp"
+            " - 0x20; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c-"
+            ">sp = ea; }");
+}
+static std::string _quick_drop_tick(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(96)), a, word(ctx, a));
+    return std::string("{ extern void quick_drop_action_tick(Cpu *); quick_drop"
+            "_action_tick(c); c->sp -= 0x60; }");
+}
+static std::string _quick_drop_actor_call(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3594453248), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_quick_drop_actor_begin(uint64_t, u"
+            "int64_t); extern void rt_quick_drop_actor_end(uint64_t,"
+            " uint64_t, uint64_t); uint64_t actor = c->x[0], method "
+            "= c->x[8]; uint64_t token = rt_quick_drop_actor_begin(a"
+            "ctor, method); c->pc = method; c->x[30] = ") +
+        hex((a + 4)) +
+        std::string("ull; rt_dispatch(c); rt_quick_drop_actor_end(token, act"
+            "or, c->x[0]); }"));
+}
+static std::string _replace_call(const PatchContext &ctx, uint64_t a, uint64_t word_, const std::string & hook, std::optional<uint64_t> target = std::nullopt)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    auto dest = (target.has_value() ? *target : lift_target(ctx, a));
+    auto native = (std::string("f_") +
+        hex(dest).substr(2));
+    return (std::string("{ extern void ") +
+        to_text(native) +
+        std::string("(Cpu *); extern void ") +
+        to_text(hook) +
+        std::string("(Cpu *, void (*)(Cpu *)); c->x[30] = ") +
+        hex((a + 4)) +
+        std::string("ull; ") +
+        to_text(hook) +
+        std::string("(c, ") +
+        to_text(native) +
+        std::string("); }"));
+}
+static std::string _replace_tick_call(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2483029235, std::string("rt_quick_replace_tick"));
+}
+static std::string _replace_fill_call(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2550136253, std::string("rt_quick_replace_fill"));
+}
+static std::string _replace_full_info_call(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2485276335, std::string("rt_quick_replace_full_info"));
+}
+static std::string _replace_popup(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(64)), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_replace_popup(Cpu *); rt_quick_r"
+            "eplace_popup(c); c->sp -= 0x40; }");
+}
+static std::string _replace_item_popup(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181722120), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_replace_item_popup(Cpu *); rt_qu"
+            "ick_replace_item_popup(c); c->x[8] = LD64(c->x[0] + 8);"
+            " }");
+}
+static std::string _replace_gate(const PatchContext &ctx, uint64_t a, uint64_t word_, const std::string & hook, const std::string & original)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ extern _Bool ") +
+        to_text(hook) +
+        std::string("(Cpu *); if (") +
+        to_text(hook) +
+        std::string("(c)) return; ") +
+        to_text(original) +
+        std::string(" }"));
+}
+static std::string _replace_receive(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_gate(ctx, a, _sub_sp(432), std::string("rt_quick_replace_receive"), std::string("c->sp -= 0x1b0;"));
+}
+static std::string _replace_card_close(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_gate(ctx, a, _sub_sp(48), std::string("rt_quick_replace_card_close"), std::string("c->sp -= 0x30;"));
+}
+static std::string _replace_card_action(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_gate(ctx, a, _sub_sp(144), std::string("rt_quick_replace_card_action"), std::string("c->sp -= 0x90;"));
+}
+static std::string _replace_pane(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_gate(ctx, a, 960585736, std::string("rt_quick_replace_pane"), std::string("c->x[8] = LD8(c->x[0] + 0x58);"));
+}
+static std::string _replace_anim(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_gate(ctx, a, 3175108609, std::string("rt_quick_replace_anim"), std::string("c->v[1] = LD32(c->x[0] + 0x50);"));
+}
+static std::string _replace_query(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847898621), a, word(ctx, a));
+    return std::string("uint64_t qr_query = c->x[0]; { uint64_t ea = c->sp - 0x"
+            "10; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp ="
+            " ea; }");
+}
+static std::string _replace_query_return(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3596551104), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_replace_query(Cpu *, uint64_t); "
+            "rt_quick_replace_query(c, qr_query); return; }");
+}
+static std::string _replace_chest(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(112)), a, word(ctx, a));
+    return std::string("extern unsigned rt_quick_replace_chest_begin(Cpu *); ui"
+            "nt64_t qr_chest_ai = c->x[0]; unsigned qr_chest_mode = "
+            "rt_quick_replace_chest_begin(c); if (!qr_chest_mode) re"
+            "turn; c->sp -= 0x70;");
+}
+static std::string _replace_chest_return(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3596551104), a, word(ctx, a));
+    return std::string("{ extern void rt_quick_replace_chest_end(Cpu *, uint64_"
+            "t, unsigned); rt_quick_replace_chest_end(c, qr_chest_ai"
+            ", qr_chest_mode); return; }");
+}
+static std::string _replace_toast(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return std::string("extern int rt_quick_replace_toast_begin(Cpu *); uint64_"
+            "t qr_toast = c->x[0]; int qr_toast_saved = rt_quick_rep"
+            "lace_toast_begin(c); { uint64_t ea = c->sp - 0x20; ST64"
+            "(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }");
+}
+static std::string _replace_toast_exit(const PatchContext &ctx, uint64_t a)
+{
+    auto word_ = word(ctx, a);
+    validate((word_ == 3596551104 || word_ == 402653107 || word_ == 402652559), a, word(ctx, a));
+    auto native = std::string("");
+    if ((word_ != 3596551104)) {
+        auto dest = lift_target(ctx, a);
+        native = (std::string("extern void f_") +
+        hex(dest).substr(2) +
+        std::string("(Cpu *); f_") +
+        hex(dest).substr(2) +
+        std::string("(c); "));
+    }
+    return ((std::string("{ extern void rt_quick_replace_toast_end(uint64_t, int)"
+            "; ") + native) + std::string("rt_quick_replace_toast_end(qr_toast, qr_toast_saved); r"
+            "eturn; }"));
+}
+static std::string _replace_ui_draw(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 401474947), a, word(ctx, a));
+    auto native = (std::string("f_") +
+        hex(ctx.sites.at(std::string("replace_ui_draw_native"))).substr(2));
+    return (std::string("{ extern void ") +
+        to_text(native) +
+        std::string("(Cpu *); extern void rt_quick_replace_ui_draw(Cpu *, vo"
+            "id (*)(Cpu *)); rt_quick_replace_ui_draw(c, ") +
+        to_text(native) +
+        std::string("); return; }"));
+}
 static std::string _quit_dialog(const PatchContext &ctx, uint64_t ret, const std::string & owner)
 {
     auto req = patch_fn(ctx, std::string("screen_open_request"));
     return (std::string("{ extern void ") +
-        req +
+        to_text(req) +
         std::string("(Cpu *); extern uint64_t rt_quit_dialog_begin(uint64_t)"
             "; uint64_t own = ") +
-        owner +
+        to_text(owner) +
         std::string("; c->x[0] = 0x39; c->x[1] = 0; c->x[30] = ") +
         hex(ret) +
         std::string("ull; ") +
-        req +
+        to_text(req) +
         std::string("(c); uint64_t dlg = rt_quit_dialog_begin(own); if (dlg)"
             " { c->x[0] = dlg; c->x[1] = 7; c->x[2] = 0; c->x[3] = 0"
             "; c->x[30] = ") +
@@ -28,19 +522,19 @@ static std::string _reopen_options(const PatchContext &ctx, uint64_t ret)
     auto req = patch_fn(ctx, std::string("screen_open_request"));
     auto op = patch_fn(ctx, std::string("screen_open"));
     return (std::string("{ extern void ") +
-        req +
+        to_text(req) +
         std::string("(Cpu *); extern void ") +
-        op +
+        to_text(op) +
         std::string("(Cpu *); extern uint64_t rt_opt_screen(void); c->x[0] ="
             " 0x34; c->x[1] = 0; c->x[30] = ") +
         hex(ret) +
         std::string("ull; ") +
-        req +
+        to_text(req) +
         std::string("(c); uint64_t scr = rt_opt_screen(); if (scr) { c->x[0]"
             " = scr; c->x[1] = 1; c->x[30] = ") +
         hex(ret) +
         std::string("ull; ") +
-        op +
+        to_text(op) +
         std::string("(c); } }"));
 }
 static std::string _opt_rows(const PatchContext &ctx, uint64_t a)
@@ -59,11 +553,11 @@ static std::string _opt_flag_type(const PatchContext &ctx, uint64_t a)
     return (std::string("{ extern int rt_opt_flag_type(uint64_t); int t = rt_opt"
             "_flag_type(c->x[1]); if (t >= 0) c->x[0] = (uint32_t)t;"
             " else { extern void ") +
-        fn +
+        to_text(fn) +
         std::string("(Cpu *); c->x[30] = ") +
         hex((a + 4)) +
         std::string("ull; ") +
-        fn +
+        to_text(fn) +
         std::string("(c); } }  /* ") +
         hex(a) +
         std::string(": bl ") +
@@ -108,11 +602,11 @@ static std::string _opt_msg(const PatchContext &ctx, uint64_t a)
     return (std::string("{ extern int rt_opt_msg(uint32_t, uint64_t); if (rt_opt"
             "_msg((uint32_t)c->x[21], c->x[2])) c->x[0] = 0; else { "
             "extern void ") +
-        fn +
+        to_text(fn) +
         std::string("(Cpu *); c->x[30] = ") +
         hex((a + 4)) +
         std::string("ull; ") +
-        fn +
+        to_text(fn) +
         std::string("(c); } }  /* ") +
         hex(a) +
         std::string(": bl ") +
@@ -125,14 +619,14 @@ static std::string _opt_decide(const PatchContext &ctx, uint64_t a)
     auto close = patch_fn(ctx, std::string("screen_close"));
     return (std::string("{ extern int rt_opt_decide(uint64_t); int r = rt_opt_de"
             "cide(c->x[0]); if (r == 1) { extern void ") +
-        close +
+        to_text(close) +
         std::string("(Cpu *); c->x[0] = LD64(c->x[0]); c->x[1] = 0xffffffffu"
             "ll; c->x[30] = ") +
         hex((a + 4)) +
         std::string("ull; ") +
-        close +
+        to_text(close) +
         std::string("(c); return; } if (r == 3) ") +
-        _quit_dialog(ctx, (a + 4), std::string("LD64(c->x[0])")) +
+        to_text(_quit_dialog(ctx, (a + 4), std::string("LD64(c->x[0])"))) +
         std::string(" if (r) return; c->sp -= 0x30; }  /* ") +
         hex(a) +
         std::string(": sub sp, sp, #0x30 (Options: decide) */"));
@@ -144,16 +638,38 @@ static std::string _opt_tick(const PatchContext &ctx, uint64_t a)
     return (std::string("{ extern uint64_t rt_opt_tick(uint64_t); uint64_t row ="
             " rt_opt_tick(c->x[0]); if (row == 1) return; if (row) {"
             " extern void ") +
-        redraw +
+        to_text(redraw) +
         std::string("(Cpu *); uint64_t s0 = c->x[0], s30 = c->x[30]; c->x[0]"
             " = row; c->x[1] = 0; c->x[30] = ") +
         hex((a + 4)) +
         std::string("ull; ") +
-        redraw +
+        to_text(redraw) +
         std::string("(c); c->x[0] = s0; c->x[30] = s30; } c->sp -= 0x40; }  "
             "/* ") +
         hex(a) +
         std::string(": sub sp, sp, #0x40 (Options: update) */"));
+}
+static std::string _opt_two_redraw(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(64)), a, word(ctx, a));
+    return std::string("{ extern int rt_opt_two_redraw(uint64_t); if (rt_opt_tw"
+            "o_redraw(c->x[0])) return; c->sp -= 0x40; }");
+}
+static std::string _opt_two_row_state(const PatchContext &ctx, uint64_t a)
+{
+    validate(((word(ctx, a) & 2667577375) == 2415919112), a, word(ctx, a));
+    auto page = adrp_page(word(ctx, a), a);
+    return (std::string("{ extern int rt_opt_two_row_state(uint64_t); if (rt_opt"
+            "_two_row_state(c->x[0])) return; c->x[8] = ") +
+        hex(page) +
+        std::string("ull; }"));
+}
+static std::string _opt_two_horizontal(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107373672), a, word(ctx, a));
+    return std::string("{ extern void rt_opt_two_horizontal(uint64_t, unsigned)"
+            "; ST32(c->x[19] + 0x36c0, c->x[8]); rt_opt_two_horizont"
+            "al(c->x[19], (unsigned)c->x[8]); }");
 }
 static std::string _opt_back(const PatchContext &ctx, uint64_t a)
 {
@@ -162,11 +678,11 @@ static std::string _opt_back(const PatchContext &ctx, uint64_t a)
     auto fn = patch_fn(ctx, std::string("screen_back"));
     return (std::string("{ extern void rt_opt_back(void); rt_opt_back(); extern "
             "void ") +
-        fn +
+        to_text(fn) +
         std::string("(Cpu *); c->x[30] = ") +
         hex((a + 4)) +
         std::string("ull; ") +
-        fn +
+        to_text(fn) +
         std::string("(c); }  /* ") +
         hex(a) +
         std::string(": bl ") +
@@ -179,7 +695,7 @@ static std::string _title_tick(const PatchContext &ctx, uint64_t a)
     return (std::string("{ extern int rt_opt_title_tick(uint64_t); if (rt_opt_ti"
             "tle_tick(c->x[0])) { uint64_t s0 = c->x[0], s30 = c->x["
             "30]; ") +
-        _reopen_options(ctx, (a + 4)) +
+        to_text(_reopen_options(ctx, (a + 4))) +
         std::string(" c->x[0] = s0; c->x[30] = s30; } uint64_t ea = c->sp - "
             "0x50; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp"
             " = ea; }  /* ") +
@@ -189,10 +705,27 @@ static std::string _title_tick(const PatchContext &ctx, uint64_t a)
 static std::string _title_event(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == _sub_sp(96)), a, word(ctx, a));
-    return (std::string("{ extern int rt_title_event(uint32_t); if (rt_title_eve"
-            "nt(LD32(c->x[1] + 0x44))) { ") +
-        _quit_dialog(ctx, (a + 4), std::string("c->x[0]")) +
-        std::string(" return; } c->sp -= 0x60; }  /* ") +
+    auto bl = (a + 28);
+    auto w = word(ctx, bl);
+    validate(((w >> 26) == 37), a, word(ctx, a));
+    auto off = (w & 67108863);
+    auto t = (bl + (((off & (1 << 25)) ? (off - (1 << 26)) : off) * 4));
+    auto state = ctx.sites.at(std::string("title_options_state"));
+    return (std::string("{ uint64_t s0 = c->x[0], s1 = c->x[1], s30 = c->x[30]; "
+            "extern void f_") +
+        hex(t).substr(2) +
+        std::string("(Cpu *); c->x[30] = ") +
+        hex(a) +
+        std::string("ull; f_") +
+        hex(t).substr(2) +
+        std::string("(c); int other = (int)(c->x[0] & 1); c->x[0] = s0; c->x"
+            "[1] = s1; c->x[30] = s30; other |= LD8(c->x[0] + ") +
+        hex((state - 3)) +
+        std::string(") != 0; extern int rt_title_event(uint32_t, int); int r"
+            " = rt_title_event(LD32(c->x[1] + 0x44), other); if (r ="
+            "= 1) { ") +
+        to_text(_quit_dialog(ctx, (a + 4), std::string("c->x[0]"))) +
+        std::string(" return; } if (r == 2) return; c->sp -= 0x60; }  /* ") +
         hex(a) +
         std::string(": sub sp, sp, #0x60 (title menu: button) */"));
 }
@@ -208,12 +741,40 @@ static std::string _title_msg(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": sub sp, sp, #0x40 (message lookup) */"));
 }
+static std::string _msg_find(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847767549), a, word(ctx, a));
+    return (std::string("{ extern int rt_pause_msg(uint64_t, uint64_t); if (rt_p"
+            "ause_msg(c->x[1], c->x[8])) return; uint64_t ea = c->sp"
+            " - 0x30; ST64(ea, c->x[29]); ST64(ea + 8, c->x[30]); c-"
+            ">sp = ea; }  /* ") +
+        hex(a) +
+        std::string(": stp x29, x30, [sp, #-0x30]! (message file: find a lab"
+            "el) */"));
+}
+static std::string _pause_upgrade_text(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2432697313), a, word(ctx, a));
+    return (std::string("{ extern void rt_pause_ach_text(uint64_t); rt_pause_ach"
+            "_text(c->sp); c->x[1] = c->sp; }  /* ") +
+        hex(a) +
+        std::string(": mov x1, sp (pause System page: the upgrade button tex"
+            "t) */"));
+}
+static std::string _pause_button(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107996712), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_pause_button(uint32_t); c->x[8] = "
+            "rt_pause_button(LD32(c->x[1] + 0x44)); }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x1, #0x44] (pause System page: button) */"));
+}
 static std::string _pause_option_state(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 2847833085), a, word(ctx, a));
     return (std::string("{ extern int rt_opt_pause_tick(void); int r = rt_opt_pa"
             "use_tick(); if (r == 1) ") +
-        _reopen_options(ctx, (a + 4)) +
+        to_text(_reopen_options(ctx, (a + 4))) +
         std::string(" if (r) return; uint64_t ea = c->sp - 0x20; ST64(ea, c-"
             ">x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }  /* ") +
         hex(a) +
@@ -260,6 +821,12 @@ static std::string _vfr_ratio(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": ldr w8, [x19, #0x78] (VFR: interval ratio) */"));
 }
+static std::string _day_cycle_step(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175138920), a, word(ctx, a));
+    return std::string("{ extern uint32_t rt_day_cycle_step(uint32_t); c->v[8] "
+            "= rt_day_cycle_step((uint32_t)LD32(c->x[19] + 0xc4)); }");
+}
 static std::string _arrow_gravity(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 3175156353), a, word(ctx, a));
@@ -269,6 +836,26 @@ static std::string _arrow_gravity(const PatchContext &ctx, uint64_t a)
             "; c->v[1] = g.u; }  /* ") +
         hex(a) +
         std::string(": ldr s1, [x20, #0x108] (arrow gravity) */"));
+}
+static std::string _glide_overspeed_dec(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 505493504), a, word(ctx, a));
+    return (std::string("{ extern float rt_glide_overspeed_dec(float, float); un"
+            "ion { uint32_t u; float f; } v = { .u = (uint32_t)c->v["
+            "0] }, d = { .u = (uint32_t)c->v[1] }; v.f = rt_glide_ov"
+            "erspeed_dec(v.f, d.f); c->v[0] = v.u; }  /* ") +
+        hex(a) +
+        std::string(": fsub s0, s0, s1 (glide OverSpeedDec) */"));
+}
+static std::string _glide_overspeed_add(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 505489408), a, word(ctx, a));
+    return (std::string("{ extern float rt_glide_overspeed_add(float, float); un"
+            "ion { uint32_t u; float f; } v = { .u = (uint32_t)c->v["
+            "0] }, d = { .u = (uint32_t)c->v[1] }; v.f = rt_glide_ov"
+            "erspeed_add(v.f, d.f); c->v[0] = v.u; }  /* ") +
+        hex(a) +
+        std::string(": fadd s0, s0, s1 (glide OverSpeedDec) */"));
 }
 static std::string _surf_contact(const PatchContext &ctx, uint64_t a)
 {
@@ -283,6 +870,57 @@ static std::string _surf_boost_remove(const PatchContext &ctx, uint64_t a)
     return std::string("{ extern int rt_surf_takeoff_pending(uint64_t); if (rt_"
             "surf_takeoff_pending(c->x[21])) c->v[0] = (uint32_t)c->"
             "v[1]; else rt_fsub_s(c, 0, 1, 0); }");
+}
+static std::string _stale_actor_cbz(const PatchContext &ctx, uint64_t a, bool clear_x0)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4278190111) == 3019898880), a, word(ctx, a));
+    auto target = (a + (sext(((w >> 5) & 524287), 19) * 4));
+    auto clear = (clear_x0 ? std::string("c->x[0] = 0; ") : std::string(""));
+    return (std::string("{ extern int rt_actor_link_valid(uint64_t); if (!c->x[0"
+            "]) goto L_") +
+        hex(target).substr(2) +
+        std::string("; if (!rt_actor_link_valid(c->x[0])) { ") +
+        to_text(clear) +
+        std::string("goto L_") +
+        hex(target).substr(2) +
+        std::string("; } }"));
+}
+static std::string _stale_actor_helper(const PatchContext &ctx, uint64_t a)
+{
+    return _stale_actor_cbz(ctx, a, true);
+}
+static std::string _stale_actor_kind(const PatchContext &ctx, uint64_t a)
+{
+    return _stale_actor_cbz(ctx, a, false);
+}
+static std::string _stale_actor_target(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181899880), a, word(ctx, a));
+    auto exit_at = _stale_target_exit(ctx, a);
+    return (std::string("{ extern int rt_actor_link_valid(uint64_t); if (!rt_act"
+            "or_link_valid(c->x[19])) { goto L_") +
+        hex(exit_at).substr(2) +
+        std::string("; } c->x[8] = LD64(c->x[19] + 0x570); }"));
+}
+static std::string _stale_actor_flag(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181899880), a, word(ctx, a));
+    auto no = _stale_flag_false(ctx, a);
+    return (std::string("{ extern int rt_actor_link_valid(uint64_t); if (!rt_act"
+            "or_link_valid(c->x[19])) { goto L_") +
+        hex(no).substr(2) +
+        std::string("; } c->x[8] = LD64(c->x[19] + 0x570); }"));
+}
+static std::string _stale_actor_ai_msg(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181915700), a, word(ctx, a));
+    auto w = word(ctx, (a + 12));
+    validate(((w & 4278190111) == 3019898901), a, word(ctx, a));
+    auto ret_false = ((a + 12) + (sext(((w >> 5) & 524287), 19) * 4));
+    return (std::string("{ if (!c->x[1]) { ST8(c->x[0] + 0x14, 0); goto L_") +
+        hex(ret_false).substr(2) +
+        std::string("; } c->x[20] = LD64(c->x[1] + 0x5f0); }"));
 }
 static std::string _surf_jump_request(const PatchContext &ctx, uint64_t a)
 {
@@ -305,6 +943,27 @@ static std::string _solver_steps(const PatchContext &ctx, uint64_t a)
         std::string(": fmul s2, s1, s2 (solver microsteps: delta frame x 6) "
             "*/"));
 }
+static std::string _demo_move_arrive(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 506011904), a, word(ctx, a));
+    return (std::string("{ extern float rt_demo_move_arrive(float, float); c->nz"
+            "cv = rt_fcmp_s(c, rt_vf32(c, 8), rt_demo_move_arrive(rt"
+            "_vf32(c, 9), rt_vf32(c, 0))); }  /* ") +
+        hex(a) +
+        std::string(": fcmp s8, s9 (player demo move: arrived within a frame"
+            " of walking) */"));
+}
+static std::string _rail_point_radius(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3177246976), a, word(ctx, a));
+    return (std::string("{ extern float rt_rail_point_radius(float); union { uin"
+            "t32_t u; float f; } r = { .u = (uint32_t)LD32(c->x[8] +"
+            " 0x20f0) }; r.f = rt_rail_point_radius(r.f); c->v[0] = "
+            "r.u; }  /* ") +
+        hex(a) +
+        std::string(": ldr s0, [x8, #0x20f0] (player rail move: the radius i"
+            "ts point moves on within) */"));
+}
 static std::string _kf_angle(const PatchContext &ctx, uint64_t a)
 {
     validate(((word(ctx, a) >> 26) == 37), a, word(ctx, a));
@@ -316,6 +975,53 @@ static std::string _kf_angle(const PatchContext &ctx, uint64_t a)
         std::string(": bl ") +
         hex(target) +
         std::string(" (keyframed body: angle of the turn left) */"));
+}
+static std::string _phys_tick(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 961527050), a, word(ctx, a));
+    auto skip = _cbnz_target(ctx, (a + 60));
+    return (std::string("{ extern int rt_phys_tick(uint64_t); if (!rt_phys_tick("
+            "c->x[8])) goto L_") +
+        hex(skip).substr(2) +
+        std::string("; c->x[10] = LD8(c->x[8] + 0x3ef); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w10, [x8, #0x3ef] (world step: deactivation coun"
+            "ter) */"));
+}
+static std::string _phys_motion_tick(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4294966303) == 960508936), a, word(ctx, a));
+    auto motion = ((w >> 5) & 31);
+    auto info = word(ctx, (a + 192));
+    uint64_t base = 0;
+    uint64_t off = 0;
+    if (((info & 4292873247) == 4164943885)) {
+        base = ((info >> 5) & 31);
+        off = sext(((info >> 12) & 511), 9);
+    } else {
+        validate(((info & 4290773023) == 4181721101), a, word(ctx, a));
+        base = ((info >> 5) & 31);
+        off = (((info >> 10) & 4095) * 8);
+    }
+    auto reg = ((base == 31) ? std::string("c->sp") : (std::string("c->x[") +
+        to_text(base) +
+        std::string("]")));
+    auto skip = _cbnz_target(ctx, (a + 16));
+    return (std::string("{ extern int rt_phys_ticked(uint64_t); if (!rt_phys_tic"
+            "ked(LD64(") +
+        to_text(reg) +
+        std::string(" + (") +
+        to_text(off) +
+        std::string("ll)))) goto L_") +
+        hex(skip).substr(2) +
+        std::string("; c->x[8] = LD8(c->x[") +
+        to_text(motion) +
+        std::string("] + 0xd); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x") +
+        to_text(motion) +
+        std::string(", #0xd] (body: deactivation check counter) */"));
 }
 static std::string _snd_frame_floor(const PatchContext &ctx, uint64_t a)
 {
@@ -401,6 +1107,55 @@ static std::string _persp_unproject_x(const PatchContext &ctx, uint64_t a)
         std::string(": ldp s2, s3, [x0, #0xac] (screen to camera: tan(fovy /"
             " 2), aspect) */"));
 }
+static std::string _hero_soul_entry(const PatchContext &ctx, uint64_t a, uint64_t which, const std::string & who)
+{
+    auto w = word(ctx, a);
+    validate(((w & 2667577344) == 2415919104), a, word(ctx, a));
+    return (std::string("{ extern int rt_hero_soul(int); if (rt_hero_soul(") +
+        to_text(which) +
+        std::string(")) { c->x[0] = 1; return; } c->x[") +
+        to_text((w & 31)) +
+        std::string("] = ") +
+        hex(adrp_page(w, a)) +
+        std::string("ull; }  /* ") +
+        hex(a) +
+        std::string(": adrp (the check for ") +
+        to_text(who) +
+        std::string(") */"));
+}
+static std::string _hero_soul_wind(const PatchContext &ctx, uint64_t a)
+{
+    return _hero_soul_entry(ctx, a, 0, std::string("Revali's Gale"));
+}
+static std::string _hero_soul_electric(const PatchContext &ctx, uint64_t a)
+{
+    return _hero_soul_entry(ctx, a, 1, std::string("Urbosa's Fury"));
+}
+static std::string _hero_soul_fire(const PatchContext &ctx, uint64_t a)
+{
+    return _hero_soul_entry(ctx, a, 2, std::string("Daruk's Protection"));
+}
+static std::string _hero_soul_water(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return (std::string("{ extern int rt_hero_soul(int); if (rt_hero_soul(3)) { "
+            "c->x[0] = 1; return; } uint64_t ea = c->sp - 0x20; ST64"
+            "(ea, c->x[29]); ST64(ea + 8, c->x[30]); c->sp = ea; }  "
+            "/* ") +
+        hex(a) +
+        std::string(": stp x29, x30, [sp, #-0x20]! (the check for Mipha's Gr"
+            "ace) */"));
+}
+static std::string _enemy_hp_numbers(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960527252), a, word(ctx, a));
+    return (std::string("{ extern int rt_enemy_hp_numbers(void); c->x[20] = rt_e"
+            "nemy_hp_numbers() ? 1u : (uint64_t)LD8(c->x[28] + 0x1e)"
+            "; }  /* ") +
+        hex(a) +
+        std::string(": ldrb w20, [x28, #0x1e] (enemy gauge: show the HP numb"
+            "ers) */"));
+}
 static std::string _cam_stick(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == _sub_sp(48)), a, word(ctx, a));
@@ -410,13 +1165,63 @@ static std::string _cam_stick(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": sub sp, sp, #0x30 (camera stick input) */"));
 }
+static std::string _cam_stick_end(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4248833000), a, word(ctx, a));
+    return (std::string("{ extern void rt_cam_stick_end(uint64_t); rt_cam_stick_"
+            "end(c->x[19]); c->v[8] = LD64(c->sp + 0x10); }  /* ") +
+        hex(a) +
+        std::string(": ldr d8, [sp, #0x10] (camera stick input: its end) */"));
+}
+static std::string _silent_link(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1358955561), a, word(ctx, a));
+    return (std::string("{ extern int rt_silent_link(uint64_t, uint32_t); if (rt"
+            "_silent_link(c->x[0], (uint32_t)c->x[1])) return; c->x["
+            "9] = (uint32_t)((uint32_t)c->x[1] - 1u); }  /* ") +
+        hex(a) +
+        std::string(": sub w9, w1, #1 (the noise setter: (object, channel, v"
+            "alue)) */"));
+}
+static std::string _rune_no_cd_bomb(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3161024768), a, word(ctx, a));
+    return (std::string("{ extern int rt_rune_no_cd(void); uint64_t ea = c->x[8]"
+            " + c->x[9]; c->v[0] = rt_rune_no_cd() ? 0u : (uint32_t)"
+            "LD32(ea); }  /* ") +
+        hex(a) +
+        std::string(": ldr s0, [x8, x9] (the bombs' reload time) */"));
+}
+static std::string _rune_no_cd_stasis(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3170911840), a, word(ctx, a));
+    return (std::string("{ extern int rt_rune_no_cd(void); if (!rt_rune_no_cd())"
+            " { uint64_t ea = c->x[19] + 0x44ull; ST32(ea, (uint32_t"
+            ")c->v[0]); } }  /* ") +
+        hex(a) +
+        std::string(": str s0, [x19, #0x44] (rune cooldown reset: stasis) */"));
+}
+static std::string _cook_great_success(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4278190111) == 1409286156), a, word(ctx, a));
+    auto target = lift_target(ctx, a);
+    return (std::string("{ extern int rt_cook_great_success(void); if (rt_cook_g"
+            "reat_success() || COND_GT(c)) goto L_") +
+        hex(target).substr(2) +
+        std::string("; }  /* ") +
+        hex(a) +
+        std::string(": b.gt ") +
+        hex(target) +
+        std::string(" (cooking: great success) */"));
+}
 static std::string _cam_pitch(const PatchContext &ctx, uint64_t a)
 {
     validate(((word(ctx, a) == 505448451) && (word(ctx, (a - 4)) == 505415681)), a, word(ctx, a));
     return (std::string("{ extern int rt_cam_pitch(float *); union { uint32_t u;"
             " float f; } y = { .u = (uint32_t)c->v[0] }; if (rt_cam_"
-            "pitch(&y.f)) c->v[1] = y.u; else y.f = -(y.f * y.f); c-"
-            ">v[3] = y.u; }  /* ") +
+            "pitch(&y.f)) c->v[1] = y.u; else { y.f = y.f * y.f; c->"
+            "v[1] = y.u; y.f = -y.f; } c->v[3] = y.u; }  /* ") +
         hex(a) +
         std::string(": fnmul s3, s0, s0 (camera: the vertical stick part squ"
             "ared) */"));
@@ -462,6 +1267,28 @@ static std::string _traverse_scale(const PatchContext &ctx, uint64_t a)
         std::string(": ldr s1, [x8, #0x310] (placement: traverse distance sc"
             "ale) */"));
 }
+static std::string _traverse_entry(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 788587520), a, word(ctx, a));
+    return (std::string("{ extern void rt_traverse_obj(Cpu *); rt_traverse_obj(c"
+            "); c->v[0] = 0; }  /* ") +
+        hex(a) +
+        std::string(": movi d0, #0 (placement: the actor the traverse distan"
+            "ce is for) */"));
+}
+static std::string _placement_pool_take(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960505864), a, word(ctx, a));
+    auto nxt = (a + 120);
+    validate((word(ctx, nxt) == 285214521), a, word(ctx, a));
+    return (std::string("{ extern void rt_placement_pool_full(void); if (!c->x[0"
+            "]) { rt_placement_pool_full(); goto L_") +
+        hex(nxt).substr(2) +
+        std::string("; } c->x[8] = LD8(c->x[0] + 0xa); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x0, #0xa] (placement: its entry in the plac"
+            "ed object pool) */"));
+}
 static std::string _traverse_scale_default(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 506335233), a, word(ctx, a));
@@ -499,15 +1326,15 @@ static std::string _grass_blade_cap(const PatchContext &ctx, uint64_t a, const s
     validate(((w & 4294966303) == 1896086559), a, word(ctx, a));
     auto n = ((w >> 5) & 31);
     return (std::string("{ extern uint32_t ") +
-        fn +
+        to_text(fn) +
         std::string("(void); (void)(subs32(c, (uint32_t)c->x[") +
-        std::to_string(n) +
+        to_text(n) +
         std::string("], ") +
-        fn +
+        to_text(fn) +
         std::string("())); }  /* ") +
         hex(a) +
         std::string(": cmp w") +
-        std::to_string(n) +
+        to_text(n) +
         std::string(", #0xff (grass blades: the last draw slot) */"));
 }
 static std::string _grass_blade_cap_swap(const PatchContext &ctx, uint64_t a)
@@ -520,11 +1347,11 @@ static std::string _grass_blade_cap_max(const PatchContext &ctx, uint64_t a)
     validate(((w & 4294967264) == 1384128480), a, word(ctx, a));
     auto n = (w & 31);
     return (std::string("{ extern uint32_t rt_grass_blade_swap_cap(void); c->x[") +
-        std::to_string(n) +
+        to_text(n) +
         std::string("] = rt_grass_blade_swap_cap(); }  /* ") +
         hex(a) +
         std::string(": mov w") +
-        std::to_string(n) +
+        to_text(n) +
         std::string(", #0xff (grass blades: the last draw slot) */"));
 }
 static std::string _grass_blade_lateral(const PatchContext &ctx, uint64_t a)
@@ -533,17 +1360,50 @@ static std::string _grass_blade_lateral(const PatchContext &ctx, uint64_t a)
     validate((w == 505815040 || w == 505880576), a, word(ctx, a));
     auto n = ((w >> 16) & 31);
     return (std::string("{ extern float rt_grass_blade_lateral(int, float, float"
-            ", float, float, uint32_t, uint32_t); c->nzcv = cmp_s(c,"
-            " VSF32(0), rt_grass_blade_lateral(") +
-        std::to_string((n - 6)) +
-        std::string(", VSF32(") +
-        std::to_string(n) +
-        std::string("), VSF32(9), VSF32(13), VSF32(21), LD32(c->sp + 0x204),"
-            " LD32(c->sp + 0x208))); }  /* ") +
+            ", float, float, uint32_t, uint32_t); c->nzcv = rt_fcmp_"
+            "s(c, rt_vf32(c, 0), rt_grass_blade_lateral(") +
+        to_text((n - 6)) +
+        std::string(", rt_vf32(c, ") +
+        to_text(n) +
+        std::string("), rt_vf32(c, 9), rt_vf32(c, 13), rt_vf32(c, 21), LD32("
+            "c->sp + 0x204), LD32(c->sp + 0x208))); }  /* ") +
         hex(a) +
         std::string(": fcmp s0, s") +
-        std::to_string(n) +
+        to_text(n) +
         std::string(" (grass blades: a cell inside the region's width) */"));
+}
+static std::string _game_heap_size(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1387814912), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_heap_size(void); c->x[0] = rt"
+            "_game_heap_size(); }  /* ") +
+        hex(a) +
+        std::string(": mov w0, #0xc3000000 (SetMemoryHeapSize) */"));
+}
+static std::string _game_root_heap_size(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1387798536), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_heap_size(void); c->x[8] = rt"
+            "_game_heap_size() - 0x2000000; }  /* ") +
+        hex(a) +
+        std::string(": mov w8, #0xc1000000 (the root heap: the heap less mal"
+            "loc's 32 MB) */"));
+}
+static std::string _game_starter_pack(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1386332680), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_resource_heap(uint32_t, int);"
+            " c->x[8] = rt_game_resource_heap(0xe100000, 2); }  /* ") +
+        hex(a) +
+        std::string(": mov w8, #0xe100000 (StarterPackMgr) */"));
+}
+static std::string _game_starter_pack_title(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1386227721), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_game_resource_heap(uint32_t, int);"
+            " c->x[9] = rt_game_resource_heap(0x1400000, 3); }  /* ") +
+        hex(a) +
+        std::string(": mov w9, #0x1400000 (StarterPackMgr at the title) */"));
 }
 static std::string _tree_ranges(const PatchContext &ctx, uint64_t a)
 {
@@ -558,6 +1418,19 @@ static std::string _tree_ranges(const PatchContext &ctx, uint64_t a)
         std::string(": adrp x8, ") +
         hex(page) +
         std::string(" (distant trees: their ranges) */"));
+}
+static std::string _tree_start(const PatchContext &ctx, uint64_t a)
+{
+    validate(((word(ctx, a) >> 26) == 5), a, word(ctx, a));
+    auto le = word(ctx, (a - 4));
+    validate(((le & 4278190111) == 1409286157), a, word(ctx, a));
+    auto near = ((a - 4) + (((le >> 5) & 524287) << 2));
+    return (std::string("goto L_") +
+        hex(near).substr(2) +
+        std::string(";  /* ") +
+        hex(a) +
+        std::string(": b (a tree in range at the start: its distant one hidd"
+            "en) */"));
 }
 static std::string _remove_arrows(const PatchContext &ctx, uint64_t a)
 {
@@ -602,7 +1475,7 @@ static std::string _no_wear_hit(const PatchContext &ctx, uint64_t a)
             " uint64_t r = LD64(c->sp + 0x28); c->x[8] = (uint32_t)("
             "(uint32_t)c->x[8] - rt_life_cost((uint32_t)c->x[9], (in"
             "t32_t)c->x[8], ") +
-        whose +
+        to_text(whose) +
         std::string(")); }  /* ") +
         hex(a) +
         std::string(": sub w8, w8, w9 (a life's hit: Accessibility) */"));
@@ -633,6 +1506,126 @@ static std::string _stamina(const PatchContext &ctx, uint64_t a)
             "t32_t)c->v[8])); }  /* ") +
         hex(a) +
         std::string(": str s8, [x19, #0xa4] (stamina: Accessibility) */"));
+}
+static std::string _sprint_cost(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175088384), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_sprint_cost(uint32_t); c->v[0] = r"
+            "t_sprint_cost(LD32(c->x[8])); }  /* ") +
+        hex(a) +
+        std::string(": ldr s0, [x8] (a sprint's stamina: Cheats) */"));
+}
+static std::string _horse_crash(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107992616), a, word(ctx, a));
+    return (std::string("{ extern int rt_sure_footed(void); c->x[8] = rt_sure_fo"
+            "oted() ? 0 : LD32(c->x[1] + 0x34); }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x1, #0x34] (the horse's gear at its crash ch"
+            "eck: Cheats) */"));
+}
+static std::string _horse_stop_check(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107993642), a, word(ctx, a));
+    return (std::string("{ extern int rt_sure_footed(void); if (rt_sure_footed()"
+            ") { c->x[0] = 0; return; } c->x[10] = LD32(c->x[1] + 0x"
+            "38); }  /* ") +
+        hex(a) +
+        std::string(": ldr w10, [x1, #0x38] (the horse's stop check: no stop"
+            " with Cheats) */"));
+}
+static std::string _horse_ride(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(640)), a, word(ctx, a));
+    return (std::string("{ extern void rt_horse_ride(uint64_t); rt_horse_ride(c-"
+            ">x[0]); c->sp -= 0x280; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0x280 (the ridden horse's update: its st"
+            "eering rates) */"));
+}
+static std::string _horse_stick_scale(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3161028865), a, word(ctx, a));
+    return (std::string("{ extern float rt_horse_stick_scale(int64_t, float, flo"
+            "at *); union { uint32_t u; float f; } r = { .u = LD32(c"
+            "->x[8] + (c->x[9] << 2)) }, s = { .u = (uint32_t)c->v[0"
+            "] }; r.f = rt_horse_stick_scale((int64_t)c->x[9], r.f, "
+            "&s.f); c->v[0] = s.u; c->v[1] = r.u; }  /* ") +
+        hex(a) +
+        std::string(": ldr s1, [x8, x9, lsl #2] (the stick's share of the ho"
+            "rse's steering for its gear) */"));
+}
+static std::string _horse_play_rate(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3170981120), a, word(ctx, a));
+    return (std::string("{ extern float rt_horse_play_rate(uint64_t, float); uni"
+            "on { uint32_t u; float f; } r = { .u = (uint32_t)c->v[0"
+            "] }; r.f = rt_horse_play_rate(c->x[20], r.f); ST32(c->x"
+            "[8] + 0x154, r.u); }  /* ") +
+        hex(a) +
+        std::string(": str s0, [x8, #0x154] (the ridden horse's rate while i"
+            "t steers) */"));
+}
+static std::string _pouch_item_get(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(144)), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_item_get_scale(uint64_t, uint32_t)"
+            "; c->x[2] = rt_item_get_scale(c->x[1], (uint32_t)c->x[2"
+            "]); c->sp -= 0x90; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0x90 (PauseMenuDataMgr::itemGet: item pi"
+            "ckup multiplier) */"));
+}
+static std::string _pouch_item_get_one(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(64)), a, word(ctx, a));
+    auto get = ctx.sites.at(std::string("pouch_item_get"));
+    return (std::string("{ extern void rt_item_get_one(Cpu *, uint64_t); rt_item"
+            "_get_one(c, ") +
+        hex(get) +
+        std::string("ull); c->sp -= 0x40; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0x40 (PauseMenuDataMgr: one of an item b"
+            "y name: item pickup multiplier) */"));
+}
+static std::string _item_tick(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(112)), a, word(ctx, a));
+    auto get = ctx.sites.at(std::string("pouch_item_get"));
+    auto adrp = word(ctx, (get + 36));
+    auto ldr = word(ctx, (get + 48));
+    validate((((adrp & 2667577375) == 2415919130) && ((ldr & 4290774015) == 4181721946)), a, word(ctx, a));
+    auto got = (adrp_page(adrp, (get + 36)) + (((ldr >> 10) & 4095) * 8));
+    return (std::string("{ extern void rt_item_tick(Cpu *, uint64_t, uint64_t, u"
+            "int64_t); rt_item_tick(c, ") +
+        hex(get) +
+        std::string("ull, ") +
+        hex(ctx.sites.at(std::string("pouch_mgr"))) +
+        std::string("ull, LD64(") +
+        hex(got) +
+        std::string("ull) + 0x10); c->sp -= 0x70; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0x70 (Link's damage handling: adding ite"
+            "ms) */"));
+}
+static std::string _mat_texture_get(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181731336), a, word(ctx, a));
+    return (std::string("{ if ((uint32_t)c->x[1] >= LD8(LD64(c->x[0]) + 0xa9)) {"
+            " c->x[0] = 0; return; } c->x[8] = LD64(c->x[0] + 0x50);"
+            " }  /* ") +
+        hex(a) +
+        std::string(": ldr x8, [x0, #0x50] (material texture by index: none "
+            "past the material textures) */"));
+}
+static std::string _mat_texture_override(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4167596649), a, word(ctx, a));
+    return (std::string("c->x[9] = c->x[8] < LD8(LD64(c->x[20]) + 0xa9) ? LD64(c"
+            "->x[19] + (c->x[8] << 3)) : 0;  /* ") +
+        hex(a) +
+        std::string(": ldr x9, [x19, x8, lsl #3] (texture override by index:"
+            " none past the material textures) */"));
 }
 static std::string _yaz0_stream(const PatchContext &ctx, uint64_t a)
 {
@@ -667,98 +1660,250 @@ static std::string _gyro_scene_actor(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": bl (shrine apparatus input) */"));
 }
-static std::string _frustum_load(const PatchContext &ctx, uint64_t a,
-                                 uint64_t expected, uint64_t r0, uint64_t r1, const std::string &what)
+static std::string _menu_wrap(const PatchContext &ctx, uint64_t a)
 {
-    validate((word(ctx, a) == expected), a, word(ctx, a));
-    auto k = ((what == std::string("lr")) ? 0 : 2);
-    return (std::string("{ extern void rt_frustum(uint64_t, float *); float f[4]"
-            "; rt_frustum(c->x[0], f); union { float f; uint32_t u; "
-            "} p0 = { f[") +
-        std::to_string(k) +
-        std::string("] }, p1 = { f[") +
-        std::to_string((k + 1)) +
-        std::string("] }; c->v[") +
-        std::to_string(r0) +
-        std::string("] = p0.u; c->v[") +
-        std::to_string(r1) +
-        std::string("] = p1.u; }  /* ") +
+    validate((word(ctx, a) == 2853438432), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_menu_wrap(Cpu *, uint64_t, uint64_"
+            "t, uint32_t); c->x[0] = rt_menu_wrap(c, c->x[20], c->x["
+            "19], (uint32_t)c->x[22]); }  /* ") +
         hex(a) +
-        std::string(": ldp s") +
-        std::to_string(r0) +
-        std::string(", s") +
-        std::to_string(r1) +
-        std::string(", [x0, #") +
-        hex(((what == std::string("lr")) ? 168 : 160)) +
-        std::string("] (frustum matrix) */"));
+        std::string(": mov x0, x20 (UI focus search result: menus wrap aroun"
+            "d) */"));
 }
-static std::string _cam_reverse(const PatchContext &ctx, uint64_t a,
-                                 uint64_t axis)
+static std::string _lookat_update(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 759629825), a, word(ctx, a));
+    return (std::string("{ extern void rt_lookat(uint64_t); rt_lookat(c->x[0]); "
+            "c->v[1] = LD32(c->x[0] + 0x38); c->v[2] = LD32(c->x[0] "
+            "+ 0x3c); }  /* ") +
+        hex(a) +
+        std::string(": ldp s1, s2, [x0, #0x38] (LookAtCamera view: eye x, y)"
+            " */"));
+}
+static std::string _tp_gate(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == _sub_sp(160)), a, word(ctx, a));
+    auto fn = patch_fn(ctx, std::string("tp_gate"));
+    return (std::string("{ extern int rt_tp_gate_begin(void); extern void rt_tp_"
+            "gate_end(uint64_t); if (rt_tp_gate_begin()) { ") +
+        to_text(fn) +
+        std::string("(c); rt_tp_gate_end(c->x[0]); c->x[0] = 0; return; } c-"
+            ">sp -= 0xa0; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0xa0 (is the ground around Link still lo"
+            "ading?) */"));
+}
+static std::string _place_count_read(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107986696), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_place_count(uint64_t, uint32_t); c"
+            "->x[8] = rt_place_count(c->x[8], LD32(c->x[8] + 0x1c));"
+            " }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x8, #0x1c] (map markers: Cheats > Map) */"));
+}
+static std::string _place_travel(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 446632299), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_place_travel(uint64_t, uint32_t); "
+            "c->x[11] = ((c->x[1] & 1u) ? (uint32_t)c->x[11] : 0u); "
+            "c->x[11] = rt_place_travel(c->x[0], (uint32_t)c->x[11])"
+            "; }  /* ") +
+        hex(a) +
+        std::string(": csel w11, w11, wzr, ne (map markers: Cheats > Map) */"));
+}
+static std::string _place_icon(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107995240), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_place_icon(uint64_t, uint32_t); c-"
+            ">x[8] = rt_place_icon(c->x[19], LD32(c->x[19] + 0x3c));"
+            " }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x19, #0x3c] (map markers: Cheats > Map) */"));
+}
+static std::string _map_clear_rate(const PatchContext &ctx, uint64_t a)
 {
     auto w = word(ctx, a);
     validate(((w >> 26) == 37), a, word(ctx, a));
-    auto t = (a + (sext((w & 67108863), 26) * 4));
-    return (std::string("{ extern void f_") +
-        hex(t).substr(2) +
-        std::string("(Cpu *); extern void rt_cam_reverse(int, int); c->x[30]"
-            " = ") +
+    auto target = (a + (sext((w & 67108863), 26) * 4));
+    auto fn = (std::string("f_") +
+        hex(target).substr(2));
+    return (std::string("{ extern int rt_map_clear_rate(void); if (rt_map_clear_"
+            "rate()) c->x[0] = 1; else { extern void ") +
+        to_text(fn) +
+        std::string("(Cpu *); c->x[30] = ") +
         hex((a + 4)) +
-        std::string("ull; f_") +
-        hex(t).substr(2) +
-        std::string("(c); rt_cam_reverse(") +
-        std::to_string(axis) +
-        std::string(", (int)(c->x[0] & 1)); }  /* ") +
+        std::string("ull; ") +
+        to_text(fn) +
+        std::string("(c); } }  /* ") +
         hex(a) +
         std::string(": bl ") +
-        hex(t) +
-        std::string(" (camera controller: ") +
-        std::string(1, "XY"[axis]) +
-        std::string("-axis inverted) */"));
+        hex(target) +
+        std::string(" (map: is the game cleared) */"));
 }
-static std::string _pc_map_focus(const PatchContext &ctx, uint64_t a,
-                                 bool position)
+static std::string _camera_enter_start(const PatchContext &ctx, uint64_t a)
 {
-    auto expected = (position ? _sub_sp(48) : 2847833085);
-    validate((word(ctx, a) == expected), a, word(ctx, a));
-    auto prologue = (position ? std::string("c->sp -= 0x30;") : std::string("c->sp -= 0x20; ST64(c->sp, c->x[29]); ST64(c->sp + 8, c"
-            "->x[30]);"));
-    return (std::string("{ extern int rt_pc_map_focus(Cpu *, int); if (rt_pc_map"
-            "_focus(c, ") +
-        std::to_string(static_cast<int>(position)) +
-        std::string(")) return; ") +
-        prologue +
-        std::string(" }"));
-}
-static std::string _grass_fade(const PatchContext &ctx, uint64_t a,
-                                 uint64_t base, uint64_t off)
-{
-    auto want = ((3170893824 | ((off / 4) << 10)) | (base << 5));
-    validate((word(ctx, a) == want), a, word(ctx, a));
-    auto fn = ((off == 576) ? std::string("rt_grass_fade_blades") : std::string("rt_grass_fade_quads"));
-    return (std::string("{ extern uint32_t ") +
-        fn +
-        std::string("(uint64_t, uint32_t); ST32(c->x[") +
-        std::to_string(base) +
-        std::string("] + ") +
-        hex(off) +
-        std::string(", ") +
-        fn +
-        std::string("(c->x[") +
-        std::to_string(base) +
-        std::string("] + ") +
-        hex(off) +
-        std::string(" - ") +
-        hex(((off == 576) ? 226280 : 327096)) +
-        std::string(", (uint32_t)c->v[0])); }  /* ") +
+    validate((word(ctx, a) == 4181722728), a, word(ctx, a));
+    validate((adrp_add_cstr(ctx, (a + 4)) == std::string("\u30ab\u30e1\u30e9")), a, word(ctx, a));
+    return (std::string("{ extern void rt_camera_stealth_enter(uint64_t, int); u"
+            "int64_t p = LD64(c->x[19] + 8); rt_camera_stealth_enter"
+            "(p, p ? (int)((LD32(p + 0xcec) >> 2) & 1u) : 0); c->x[8"
+            "] = p; }  /* ") +
         hex(a) +
-        std::string(": str s0, [x") +
-        std::to_string(base) +
-        std::string(", #") +
-        hex(off) +
-        std::string("] (grass: its fades' camera scale) */"));
+        std::string(": ldr x8, [x19, #8] (Camera entry: record crouch bit) *"
+            "/"));
 }
+static std::string _camera_exit_finished(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4294443039) == 922746880), a, word(ctx, a));
+    validate((adrp_add_cstr(ctx, (a - 28)) == std::string("\u30ab\u30e1\u30e9")), a, word(ctx, a));
+    auto stand = lift_target(ctx, a);
+    auto squat = ctx.sites.at(std::string("camera_squat_idle"));
+    validate((adrp_add_cstr(ctx, stand) == std::string("\u5f85\u6a5f")), a, word(ctx, a));
+    validate((adrp_add_cstr(ctx, squat) == std::string("\u3057\u3083\u304c\u307f\u5f85\u6a5f")), a, word(ctx, a));
+    return (std::string("{ extern int rt_camera_stealth_exit(uint64_t); if (c->x"
+            "[0] & 1) { if (rt_camera_stealth_exit(LD64(c->x[19] + 8"
+            "))) { goto L_") +
+        hex(squat).substr(2) +
+        std::string("; } goto L_") +
+        hex(stand).substr(2) +
+        std::string("; } }  /* ") +
+        hex(a) +
+        std::string(": tbnz w0, #0, ") +
+        hex(stand) +
+        std::string(" (Camera finished: restore crouch idle) */"));
+}
+static std::string _camera_exit_active(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4227858432) == 335544320), a, word(ctx, a));
+    auto stand = lift_target(ctx, a);
+    auto squat = ctx.sites.at(std::string("camera_squat_idle"));
+    validate((adrp_add_cstr(ctx, stand) == std::string("\u5f85\u6a5f")), a, word(ctx, a));
+    validate((adrp_add_cstr(ctx, squat) == std::string("\u3057\u3083\u304c\u307f\u5f85\u6a5f")), a, word(ctx, a));
+    return (std::string("{ extern int rt_camera_stealth_exit(uint64_t); if (rt_c"
+            "amera_stealth_exit(LD64(c->x[19] + 8))) { goto L_") +
+        hex(squat).substr(2) +
+        std::string("; } goto L_") +
+        hex(stand).substr(2) +
+        std::string("; }  /* ") +
+        hex(a) +
+        std::string(": b ") +
+        hex(stand) +
+        std::string(" (Camera active exit: restore crouch idle) */"));
+}
+static std::string _camera_leave(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181721344), a, word(ctx, a));
+    return (std::string("{ extern void rt_camera_stealth_leave(void); rt_camera_"
+            "stealth_leave(); c->x[0] = LD64(c->x[8]); }  /* ") +
+        hex(a) +
+        std::string(": ldr x0, [x8] (Camera::leave: clear pending crouch sta"
+            "te) */"));
+}
+static std::string _pane_chain(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960585736), a, word(ctx, a));
+    auto fn = patch_fn(ctx, std::string("ui_layout_pane"));
+    return (std::string("{ extern void ") +
+        to_text(fn) +
+        std::string("(Cpu *); extern _Bool rt_quick_replace_pane(Cpu *); ext"
+            "ern _Bool rt_ui_layout_pane_draw(Cpu *, void (*)(Cpu *)"
+            "); if (rt_quick_replace_pane(c) || rt_ui_layout_pane_dr"
+            "aw(c, ") +
+        to_text(fn) +
+        std::string(")) return; c->x[8] = LD8(c->x[0] + 0x58); }"));
+}
+static std::string _ui_draw_chain(const PatchContext &ctx, uint64_t a)
+{
+    validate((ctx.sites.at(std::string("ui_layout_native")) == ctx.sites.at(std::string("replace_ui_draw_native"))), a, word(ctx, a));
+    (void)(_ui_layout_draw(ctx, a));
+    auto fn = patch_fn(ctx, std::string("ui_layout_native"));
+    return (std::string("{ extern void ") +
+        to_text(fn) +
+        std::string("(Cpu *); extern void rt_ui_draw_chain(Cpu *, void (*)(C"
+            "pu *)); rt_ui_draw_chain(c, ") +
+        to_text(fn) +
+        std::string("); return; }"));
+}
+struct SharedPatch { const char *a, *b, *name; };
+static const SharedPatch shared_patches[] = {
+    {"replace_pane_draw", "ui_layout_pane", "__shared_replace_pane_draw+ui_layout_pane"},
+    {"replace_ui_draw", "ui_layout_draw", "__shared_replace_ui_draw+ui_layout_draw"},
+};
 static std::string apply(const PatchContext &ctx, const std::string &name, uint64_t a)
 {
+    if (name == "silent_link")
+        return _silent_link(ctx, a);
+    if (name == "enemy_hp_numbers")
+        return _enemy_hp_numbers(ctx, a);
+    if (name == "hero_soul_wind")
+        return _hero_soul_wind(ctx, a);
+    if (name == "hero_soul_electric")
+        return _hero_soul_electric(ctx, a);
+    if (name == "hero_soul_fire")
+        return _hero_soul_fire(ctx, a);
+    if (name == "hero_soul_water")
+        return _hero_soul_water(ctx, a);
+    if (name == "rune_no_cd_bomb")
+        return _rune_no_cd_bomb(ctx, a);
+    if (name == "rune_no_cd_stasis")
+        return _rune_no_cd_stasis(ctx, a);
+    if (name == "cook_great_success")
+        return _cook_great_success(ctx, a);
+    if (name == "ui_layout_draw")
+        return _ui_layout_draw(ctx, a);
+    if (name == "ui_layout_pane")
+        return _ui_layout_pane(ctx, a);
+    if (name == "replace_tick_call")
+        return _replace_tick_call(ctx, a);
+    if (name == "replace_fill_call")
+        return _replace_fill_call(ctx, a);
+    if (name == "replace_full_info_call")
+        return _replace_full_info_call(ctx, a);
+    if (name == "replace_popup")
+        return _replace_popup(ctx, a);
+    if (name == "replace_item_popup")
+        return _replace_item_popup(ctx, a);
+    if (name == "replace_receive")
+        return _replace_receive(ctx, a);
+    if (name == "replace_card_close_gate")
+        return _replace_card_close(ctx, a);
+    if (name == "replace_card_action")
+        return _replace_card_action(ctx, a);
+    if (name == "replace_pane_draw")
+        return _replace_pane(ctx, a);
+    if (name == "replace_anim_advance")
+        return _replace_anim(ctx, a);
+    if (name == "replace_query")
+        return _replace_query(ctx, a);
+    if (name == "replace_query_return")
+        return _replace_query_return(ctx, a);
+    if (name == "replace_chest_update")
+        return _replace_chest(ctx, a);
+    if (name == "replace_chest_return")
+        return _replace_chest_return(ctx, a);
+    if (name == "replace_toast_update")
+        return _replace_toast(ctx, a);
+    if (name == "replace_toast_return")
+        return _replace_toast_exit(ctx, a);
+    if (name == "replace_toast_tail_a")
+        return _replace_toast_exit(ctx, a);
+    if (name == "replace_toast_tail_b")
+        return _replace_toast_exit(ctx, a);
+    if (name == "replace_ui_draw")
+        return _replace_ui_draw(ctx, a);
+    if (name == "quick_drop_tick")
+        return _quick_drop_tick(ctx, a);
+    if (name == "quick_drop_actor_call")
+        return _quick_drop_actor_call(ctx, a);
+    if (name == "quick_sort_enter")
+        return _quick_sort_enter(ctx, a);
+    if (name == "quick_sort_menu")
+        return _quick_sort_menu(ctx, a);
+    if (name == "lookat_update")
+        return _lookat_update(ctx, a);
     if (name == "pc_map_focus")
         return _pc_map_focus(ctx, a, false);
     if (name == "pc_map_focus_target")
@@ -773,6 +1918,26 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _gyro_scene_actor(ctx, a);
     if (name == "pause_options_update")
         return _pause_option_state(ctx, a);
+    if (name == "opt_two_redraw")
+        return _opt_two_redraw(ctx, a);
+    if (name == "opt_two_select")
+        return _opt_two_callback(ctx, a, 0);
+    if (name == "opt_two_state")
+        return _opt_two_callback(ctx, a, 1);
+    if (name == "opt_two_decide")
+        return _opt_two_callback(ctx, a, 2);
+    if (name == "opt_two_after")
+        return _opt_two_callback(ctx, a, 3);
+    if (name == "opt_two_row_state")
+        return _opt_two_row_state(ctx, a);
+    if (name == "opt_two_update_control")
+        return _opt_two_control(ctx, a, false);
+    if (name == "opt_two_initial_control")
+        return _opt_two_control(ctx, a, true);
+    if (name == "opt_two_left")
+        return _opt_two_horizontal(ctx, a);
+    if (name == "opt_two_right")
+        return _opt_two_horizontal(ctx, a);
     if (name == "opt_create_rows")
         return _opt_rows(ctx, a);
     if (name == "opt_row_init_flag_type")
@@ -791,6 +1956,10 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _opt_tick(ctx, a);
     if (name == "opt_back_call")
         return _opt_back(ctx, a);
+    if (name == "dialogue_fast_tick")
+        return _dialogue_fast_tick(ctx, a);
+    if (name == "dialogue_reveal")
+        return _dialogue_reveal(ctx, a);
     if (name == "dialog_texts")
         return _dialog_texts(ctx, a);
     if (name == "dialog_back")
@@ -799,10 +1968,24 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _title_tick(ctx, a);
     if (name == "title_button")
         return _title_event(ctx, a);
+    if (name == "pause_button")
+        return _pause_button(ctx, a);
+    if (name == "pause_upgrade_offer")
+        return _pause_upgrade(ctx, a, 640, 1);
+    if (name == "pause_upgrade_owned")
+        return _pause_upgrade(ctx, a, 641, 0);
+    if (name == "pause_upgrade_text")
+        return _pause_upgrade_text(ctx, a);
+    if (name == "msg_find")
+        return _msg_find(ctx, a);
     if (name == "msg_lookup")
         return _title_msg(ctx, a);
     if (name == "frame_wait")
         return _frame_wait(ctx, a);
+    if (name == "title_version_text_a")
+        return _title_version_text(ctx, a, 20, 4181755522);
+    if (name == "title_version_text_b")
+        return _title_version_text(ctx, a, 21, 4181755554);
     if (name == "yaz0_stream")
         return _yaz0_stream(ctx, a);
     if (name == "yaz0_stream_ret")
@@ -813,18 +1996,60 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _gui_speed(ctx, a);
     if (name == "quick_menu_capture_alpha")
         return _quick_menu_capture_alpha(ctx, a);
+    if (name == "day_cycle_time_only")
+        return _day_cycle_step(ctx, a);
+    if (name == "day_cycle_normal")
+        return _day_cycle_step(ctx, a);
     if (name == "arrow_fall_gravity")
         return _arrow_gravity(ctx, a);
+    if (name == "glide_overspeed_dec_181c")
+        return _glide_overspeed_dec(ctx, a);
+    if (name == "glide_overspeed_dec_1824")
+        return _glide_overspeed_dec(ctx, a);
+    if (name == "glide_overspeed_add_181c")
+        return _glide_overspeed_add(ctx, a);
+    if (name == "glide_overspeed_add_1824")
+        return _glide_overspeed_add(ctx, a);
     if (name == "surf_contact")
         return _surf_contact(ctx, a);
     if (name == "surf_boost_remove")
         return _surf_boost_remove(ctx, a);
     if (name == "surf_jump_request")
         return _surf_jump_request(ctx, a);
+    if (name == "stale_actor_helper")
+        return _stale_actor_helper(ctx, a);
+    if (name == "stale_actor_helper2")
+        return _stale_actor_helper(ctx, a);
+    if (name == "stale_actor_kind")
+        return _stale_actor_kind(ctx, a);
+    if (name == "stale_actor_target")
+        return _stale_actor_target(ctx, a);
+    if (name == "stale_actor_flag")
+        return _stale_actor_flag(ctx, a);
+    if (name == "stale_actor_flag2")
+        return _stale_actor_flag(ctx, a);
+    if (name == "stale_actor_flag3")
+        return _stale_actor_flag(ctx, a);
+    if (name == "stale_actor_flag4")
+        return _stale_actor_flag(ctx, a);
+    if (name == "stale_actor_ai_msg")
+        return _stale_actor_ai_msg(ctx, a);
     if (name == "phys_solver_steps")
         return _solver_steps(ctx, a);
     if (name == "kf_angle")
         return _kf_angle(ctx, a);
+    if (name == "demo_move_arrive")
+        return _demo_move_arrive(ctx, a);
+    if (name == "rail_point_radius")
+        return _rail_point_radius(ctx, a);
+    if (name == "phys_tick")
+        return _phys_tick(ctx, a);
+    if (name == "phys_tick_mt")
+        return _phys_tick(ctx, a);
+    if (name == "phys_motion_tick")
+        return _phys_motion_tick(ctx, a);
+    if (name == "phys_motion_tick_c")
+        return _phys_motion_tick(ctx, a);
     if (name == "snd_frame_floor")
         return _snd_frame_floor(ctx, a);
     if (name == "persp_matrix")
@@ -845,8 +2070,12 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _frustum_load(ctx, a, 760481792, 0, 2, std::string("tb"));
     if (name == "frustum_tb1")
         return _frustum_load(ctx, a, 760482818, 2, 3, std::string("tb"));
+    if (name == "tp_gate")
+        return _tp_gate(ctx, a);
     if (name == "cam_stick")
         return _cam_stick(ctx, a);
+    if (name == "cam_stick_end")
+        return _cam_stick_end(ctx, a);
     if (name == "cam_pitch_chase")
         return _cam_pitch(ctx, a);
     if (name == "cam_pitch_surf")
@@ -865,6 +2094,12 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _traverse_scale(ctx, a);
     if (name == "traverse_scale_default")
         return _traverse_scale_default(ctx, a);
+    if (name == "traverse_entry")
+        return _traverse_entry(ctx, a);
+    if (name == "placement_pool_take")
+        return _placement_pool_take(ctx, a);
+    if (name == "pouch_item_get_one")
+        return _pouch_item_get_one(ctx, a);
     if (name == "grass_range")
         return _grass_range(ctx, a);
     if (name == "grass_fade_blades")
@@ -887,6 +2122,56 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _grass_blade_lateral(ctx, a);
     if (name == "tree_ranges")
         return _tree_ranges(ctx, a);
+    if (name == "tree_start")
+        return _tree_start(ctx, a);
+    if (name == "game_heap_size")
+        return _game_heap_size(ctx, a);
+    if (name == "game_root_heap_size")
+        return _game_root_heap_size(ctx, a);
+    if (name == "game_fixed_heap_size")
+        return _game_heap_grow(ctx, a, 1386408960, 0, 392167424, std::string("rt_game_fixed_heap"));
+    if (name == "game_texarc_heap_size")
+        return _game_heap_grow(ctx, a, 1386315776, 0, 201326592);
+    if (name == "game_texture_pool")
+        return _game_heap_grow(ctx, a, 1386473481, 9, 524288000, std::string("rt_game_texture_pool"));
+    if (name == "game_texture_pool_b")
+        return _game_heap_grow(ctx, a, 1386422283, 11, 419430400, std::string("rt_game_texture_pool"));
+    if (name == "game_resource_s")
+        return _game_resource_heap(ctx, a, 3108032136, 204, 0);
+    if (name == "game_resource_l")
+        return _game_resource_heap(ctx, a, 3108031112, 200, 1);
+    if (name == "game_starter_pack")
+        return _game_starter_pack(ctx, a);
+    if (name == "game_starter_pack_title")
+        return _game_starter_pack_title(ctx, a);
+    if (name == "game_ui_heap")
+        return _game_heap_pick(ctx, a, 1386231808, 0, 29360128, 56623104);
+    if (name == "game_ui_heap_b")
+        return _game_heap_pick(ctx, a, 1386231296, 0, 28311552, 56623104);
+    if (name == "game_havok_heap")
+        return _game_heap_pick(ctx, a, 1386240515, 3, 47185920, 58195968);
+    if (name == "game_physics_system")
+        return _game_heap_pick(ctx, a, 1923088448, 0, 147456, 163840);
+    if (name == "game_physics_temp")
+        return _game_heap_pick(ctx, a, 1386217664, 0, 393216, 589824);
+    if (name == "game_physics_temp_low")
+        return _game_heap_pick(ctx, a, 1386217568, 0, 196608, 262144);
+    if (name == "game_gamedata_work")
+        return _game_heap_pick(ctx, a, 1386219520, 0, 4194304, 12582912);
+    if (name == "game_gamedata_heap")
+        return _game_heap_pick(ctx, a, 1386225152, 0, 15728640, 19398656);
+    if (name == "game_save_area")
+        return _game_heap_pick(ctx, a, 1386220032, 0, 5242880, 7864320);
+    if (name == "mat_texture_get")
+        return _mat_texture_get(ctx, a);
+    if (name == "mat_texture_override")
+        return _mat_texture_override(ctx, a);
+    if (name == "menu_wrap")
+        return _menu_wrap(ctx, a);
+    if (name == "act_hold")
+        return _act_query(ctx, a, 0);
+    if (name == "act_trig")
+        return _act_query(ctx, a, 1);
     if (name == "pouch_remove_arrows")
         return _remove_arrows(ctx, a);
     if (name == "no_wear_store")
@@ -899,9 +2184,100 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _link_life(ctx, a);
     if (name == "stamina_store")
         return _stamina(ctx, a);
+    if (name == "pouch_item_get")
+        return _pouch_item_get(ctx, a);
+    if (name == "sprint_cost")
+        return _sprint_cost(ctx, a);
+    if (name == "sprint_press_cost")
+        return _sprint_cost(ctx, a);
+    if (name == "battle_info_field")
+        return _battle_info(ctx, a, 0);
+    if (name == "battle_info_b")
+        return _battle_info(ctx, a, 1);
+    if (name == "battle_info_c")
+        return _battle_info(ctx, a, 2);
+    if (name == "horse_crash")
+        return _horse_crash(ctx, a);
+    if (name == "horse_stop_check")
+        return _horse_stop_check(ctx, a);
+    if (name == "camera_enter_start")
+        return _camera_enter_start(ctx, a);
+    if (name == "camera_exit_finished")
+        return _camera_exit_finished(ctx, a);
+    if (name == "camera_exit_active")
+        return _camera_exit_active(ctx, a);
+    if (name == "camera_leave")
+        return _camera_leave(ctx, a);
+    if (name == "horse_ride")
+        return _horse_ride(ctx, a);
+    if (name == "horse_stick_scale")
+        return _horse_stick_scale(ctx, a);
+    if (name == "horse_play_rate")
+        return _horse_play_rate(ctx, a);
+    if (name == "item_tick")
+        return _item_tick(ctx, a);
+    if (name == "place_count_read")
+        return _place_count_read(ctx, a);
+    if (name == "place_travel")
+        return _place_travel(ctx, a);
+    if (name == "place_icon")
+        return _place_icon(ctx, a);
+    if (name == "map_clear_rate")
+        return _map_clear_rate(ctx, a);
+    if (name == "cjk_font_size")
+        return _cjk_font_size(ctx, a);
+    if (name == "cjk_font_bin")
+        return _cjk_font_bin(ctx, a);
+    if (name == "cjk_font_quad")
+        return _cjk_font_quad(ctx, a);
+    if (name == "cjk_font_evict_width")
+        return _cjk_font_evict_width(ctx, a);
+    if (name == "cjk_font_evict_prev")
+        return _cjk_font_evict_prev(ctx, a);
+    if (name == "cjk_font_evict_tail")
+        return _cjk_font_evict_tail(ctx, a);
+    if (name == "__shared_replace_pane_draw+ui_layout_pane")
+        return _pane_chain(ctx, a);
+    if (name == "__shared_replace_ui_draw+ui_layout_draw")
+        return _ui_draw_chain(ctx, a);
     throw std::runtime_error("unknown patch: " + name);
 }
 static const char *const names[] = {
+    "silent_link",
+    "enemy_hp_numbers",
+    "hero_soul_wind",
+    "hero_soul_electric",
+    "hero_soul_fire",
+    "hero_soul_water",
+    "rune_no_cd_bomb",
+    "rune_no_cd_stasis",
+    "cook_great_success",
+    "ui_layout_draw",
+    "ui_layout_pane",
+    "replace_tick_call",
+    "replace_fill_call",
+    "replace_full_info_call",
+    "replace_popup",
+    "replace_item_popup",
+    "replace_receive",
+    "replace_card_close_gate",
+    "replace_card_action",
+    "replace_pane_draw",
+    "replace_anim_advance",
+    "replace_query",
+    "replace_query_return",
+    "replace_chest_update",
+    "replace_chest_return",
+    "replace_toast_update",
+    "replace_toast_return",
+    "replace_toast_tail_a",
+    "replace_toast_tail_b",
+    "replace_ui_draw",
+    "quick_drop_tick",
+    "quick_drop_actor_call",
+    "quick_sort_enter",
+    "quick_sort_menu",
+    "lookat_update",
     "pc_map_focus",
     "pc_map_focus_target",
     "pc_map_focus_now",
@@ -909,6 +2285,16 @@ static const char *const names[] = {
     "pc_cursor_manager",
     "gyro_scene_actor",
     "pause_options_update",
+    "opt_two_redraw",
+    "opt_two_select",
+    "opt_two_state",
+    "opt_two_decide",
+    "opt_two_after",
+    "opt_two_row_state",
+    "opt_two_update_control",
+    "opt_two_initial_control",
+    "opt_two_left",
+    "opt_two_right",
     "opt_create_rows",
     "opt_row_init_flag_type",
     "opt_read",
@@ -918,23 +2304,53 @@ static const char *const names[] = {
     "opt_decide",
     "opt_update",
     "opt_back_call",
+    "dialogue_fast_tick",
+    "dialogue_reveal",
     "dialog_texts",
     "dialog_back",
     "title_update",
     "title_button",
+    "pause_button",
+    "pause_upgrade_offer",
+    "pause_upgrade_owned",
+    "pause_upgrade_text",
+    "msg_find",
     "msg_lookup",
     "frame_wait",
+    "title_version_text_a",
+    "title_version_text_b",
     "yaz0_stream",
     "yaz0_stream_ret",
     "vfr_ratio",
     "gui_speed",
     "quick_menu_capture_alpha",
+    "day_cycle_time_only",
+    "day_cycle_normal",
     "arrow_fall_gravity",
+    "glide_overspeed_dec_181c",
+    "glide_overspeed_dec_1824",
+    "glide_overspeed_add_181c",
+    "glide_overspeed_add_1824",
     "surf_contact",
     "surf_boost_remove",
     "surf_jump_request",
+    "stale_actor_helper",
+    "stale_actor_helper2",
+    "stale_actor_kind",
+    "stale_actor_target",
+    "stale_actor_flag",
+    "stale_actor_flag2",
+    "stale_actor_flag3",
+    "stale_actor_flag4",
+    "stale_actor_ai_msg",
     "phys_solver_steps",
     "kf_angle",
+    "demo_move_arrive",
+    "rail_point_radius",
+    "phys_tick",
+    "phys_tick_mt",
+    "phys_motion_tick",
+    "phys_motion_tick_c",
     "snd_frame_floor",
     "persp_matrix",
     "persp_matrix_offset",
@@ -945,7 +2361,9 @@ static const char *const names[] = {
     "frustum_lr1",
     "frustum_tb0",
     "frustum_tb1",
+    "tp_gate",
     "cam_stick",
+    "cam_stick_end",
     "cam_pitch_chase",
     "cam_pitch_surf",
     "cam_pitch_wakeboard",
@@ -955,6 +2373,9 @@ static const char *const names[] = {
     "cam_reverse_y",
     "traverse_scale",
     "traverse_scale_default",
+    "traverse_entry",
+    "placement_pool_take",
+    "pouch_item_get_one",
     "grass_range",
     "grass_fade_blades",
     "grass_fade_quads",
@@ -966,11 +2387,62 @@ static const char *const names[] = {
     "grass_blade_lateral_near",
     "grass_blade_lateral_far",
     "tree_ranges",
+    "tree_start",
+    "game_heap_size",
+    "game_root_heap_size",
+    "game_fixed_heap_size",
+    "game_texarc_heap_size",
+    "game_texture_pool",
+    "game_texture_pool_b",
+    "game_resource_s",
+    "game_resource_l",
+    "game_starter_pack",
+    "game_starter_pack_title",
+    "game_ui_heap",
+    "game_ui_heap_b",
+    "game_havok_heap",
+    "game_physics_system",
+    "game_physics_temp",
+    "game_physics_temp_low",
+    "game_gamedata_work",
+    "game_gamedata_heap",
+    "game_save_area",
+    "mat_texture_get",
+    "mat_texture_override",
+    "menu_wrap",
+    "act_hold",
+    "act_trig",
     "pouch_remove_arrows",
     "no_wear_store",
     "no_wear_hit",
     "link_life_store",
     "link_life_tick",
     "stamina_store",
+    "pouch_item_get",
+    "sprint_cost",
+    "sprint_press_cost",
+    "battle_info_field",
+    "battle_info_b",
+    "battle_info_c",
+    "horse_crash",
+    "horse_stop_check",
+    "camera_enter_start",
+    "camera_exit_finished",
+    "camera_exit_active",
+    "camera_leave",
+    "horse_ride",
+    "horse_stick_scale",
+    "horse_play_rate",
+    "item_tick",
+    "place_count_read",
+    "place_travel",
+    "place_icon",
+    "map_clear_rate",
+    "cjk_font_size",
+    "cjk_font_bin",
+    "cjk_font_quad",
+    "cjk_font_evict_width",
+    "cjk_font_evict_prev",
+    "cjk_font_evict_tail",
 };
 }
