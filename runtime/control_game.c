@@ -18,6 +18,9 @@
 #include "rt.h"
 #include "game_sites.h"
 #include "blood_moon.h"
+#ifdef __PROSPERO__
+#include "storage_ps5.h"
+#endif
 
 uint64_t renderer_present_count(void);  // presented frames (the backend)
 bool control_camera_view(float view[12]);  // the world camera's view matrix (the backend; false: none)
@@ -268,12 +271,21 @@ static void cmd_shot(int argc, char **argv, ControlReply *r) {
         control_fail(r, "The file must be a .png in the game's folder (a relative path without \"..\")");
         return;
     }
+#ifdef __PROSPERO__
+    rt_storage_unlink(argv[1]);  // (so a failed save can't pass for a new file)
+    if (!control_shot_now(argv[1])) { control_fail(r, "No image available"); return; }
+    uint64_t size = 0;
+    if (rt_storage_stat(argv[1], &size) != 0 || !size) { control_fail(r, "Cannot write \"%s\"", argv[1]); return; }
+    control_field_str(r, "path", argv[1]);
+    control_field_int(r, "bytes", (int64_t)size);
+#else
     remove(argv[1]);  // (so a failed save can't pass for a new file)
     if (!control_shot_now(argv[1])) { control_fail(r, "No image available"); return; }
     struct stat st;
     if (stat(argv[1], &st) || st.st_size <= 0) { control_fail(r, "Cannot write \"%s\"", argv[1]); return; }
     control_field_str(r, "path", argv[1]);
     control_field_int(r, "bytes", (int64_t)st.st_size);
+#endif
     control_field_int(r, "frame", (int64_t)renderer_present_count());
 }
 

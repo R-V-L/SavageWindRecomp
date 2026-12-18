@@ -136,7 +136,11 @@ static void read_pack(const char *ui) {
         std::deque<std::string> &text = packs[ui];
         char path[64];
         snprintf(path, sizeof path, "lang/%s.txt", ui);
+#ifdef __PROSPERO__
+        FILE *f = rt_data_fopen(path, "rb");
+#else
         FILE *f = fopen(path, "rb");
+#endif
         if (!f) return;
         std::string line;
         int c, lines = 0, bad = 0, badfmt = 0;

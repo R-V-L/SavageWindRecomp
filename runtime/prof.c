@@ -33,6 +33,10 @@
 #endif
 
 #include "rt.h"
+#ifdef __PROSPERO__
+#include "paths.h"
+#include "storage_ps5.h"
+#endif
 
 #define CHUNK_RECS 8192  // 256 KB
 #define MAX_THREADS 256
@@ -368,8 +372,77 @@ bool prof_start(void) {
     return true;
 }
 
-static void put32(FILE *f, uint32_t v) { fwrite(&v, 4, 1, f); }
-static void put64(FILE *f, uint64_t v) { fwrite(&v, 8, 1, f); }
+// The capture file: a FILE on desktop, or the storage broker's sequential append on the PS5.
+typedef struct {
+#ifdef __PROSPERO__
+    char path[256];
+    uint8_t buf[65536];
+    size_t n;
+    bool failed;
+#else
+    FILE *f;
+#endif
+} ProfOut;
+
+static bool out_open(ProfOut *o, const char *path) {
+#ifdef __PROSPERO__
+    memset(o, 0, sizeof *o);
+    snprintf(o->path, sizeof o->path, "%s", path);
+    return rt_storage_create(path) == 0;
+#else
+    (void)path;
+    o->f = fopen(path, "wb");
+    return o->f != NULL;
+#endif
+}
+
+#ifdef __PROSPERO__
+static void out_flush(ProfOut *o) {
+    if (!o->failed && o->n) {
+        if (rt_storage_append(o->path, o->buf, o->n) != 0) o->failed = true;
+        o->n = 0;
+    }
+}
+#endif
+
+static void out_write(ProfOut *o, const void *data, size_t n) {
+    if (!n) return;
+#ifdef __PROSPERO__
+    if (o->failed) return;
+    if (o->n + n <= sizeof o->buf) {
+        memcpy(o->buf + o->n, data, n);
+        o->n += n;
+        return;
+    }
+    out_flush(o);
+    if (!o->failed && rt_storage_append(o->path, data, n) != 0) o->failed = true;
+#else
+    if (fwrite(data, 1, n, o->f) != n) { /* ferror catches it */ }
+#endif
+}
+
+static void out_put32(ProfOut *o, uint32_t v) { out_write(o, &v, 4); }
+static void out_put64(ProfOut *o, uint64_t v) { out_write(o, &v, 8); }
+
+static bool out_close(ProfOut *o) {
+#ifdef __PROSPERO__
+    out_flush(o);
+    if (!o->failed && rt_storage_fsync(o->path) != 0) o->failed = true;
+    return !o->failed;
+#else
+    bool failed = ferror(o->f) != 0;
+    if (fclose(o->f)) failed = true;
+    return !failed;
+#endif
+}
+
+static void out_discard(const char *path) {
+#ifdef __PROSPERO__
+    rt_storage_unlink(path);
+#else
+    remove(path);
+#endif
+}
 
 static void *writer_main(void *arg) {
     (void)arg;
@@ -403,6 +476,9 @@ static void *writer_main(void *arg) {
 #ifdef _WIN32
     _mkdir(dir);
     localtime_s(&tmv, &t0);
+#elif defined(__PROSPERO__)
+    rt_storage_mkdirs(dir);
+    localtime_r(&t0, &tmv);
 #else
     mkdir(dir, 0755);
     localtime_r(&t0, &tmv);
@@ -411,79 +487,84 @@ static void *writer_main(void *arg) {
              tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
     // two captures in the same second must not overwrite each other: -2, -3, ...
     for (unsigned n = 2;; n++) {
+#ifdef __PROSPERO__
+        uint64_t size = 0;
+        bool exists = rt_storage_stat(path, &size) == 0;
+#else
         FILE *e = fopen(path, "rb");
-        if (!e) break;
-        fclose(e);
+        bool exists = e != NULL;
+        if (e) fclose(e);
+#endif
+        if (!exists) break;
         snprintf(path, sizeof path, "%s/swprof-%04d%02d%02d-%02d%02d%02d-%u.swprof", dir, tmv.tm_year + 1900,
                  tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, n);
     }
-    FILE *f = fopen(path, "wb");
+    ProfOut out;
     uint64_t records = 0;
-    if (!f) {
+    if (!out_open(&out, path)) {
         LOG("[prof] cannot write %s\n", path);
     } else {
-        fwrite("SWPROF01", 1, 8, f);
-        put32(f, FILE_VERSION);
-        put32(f, sizeof(ProfRec));
-        put64(f, ticks0);
-        put64(f, ns0);
-        put64(f, ticks1);
-        put64(f, ns1);
-        put64(f, unix0);
-        put32(f, nsites);
-        put32(f, nt);
-        put32(f, used + extras);
-        put32(f, (uint32_t)nmod);
+        out_write(&out, "SWPROF01", 8);
+        out_put32(&out, FILE_VERSION);
+        out_put32(&out, sizeof(ProfRec));
+        out_put64(&out, ticks0);
+        out_put64(&out, ns0);
+        out_put64(&out, ticks1);
+        out_put64(&out, ns1);
+        out_put64(&out, unix0);
+        out_put32(&out, nsites);
+        out_put32(&out, nt);
+        out_put32(&out, used + extras);
+        out_put32(&out, (uint32_t)nmod);
         for (uint32_t i = 1; i <= nsites; i++) {
             const char *n = site_names[i] ? site_names[i] : "?";
-            put32(f, i);
+            out_put32(&out, i);
             uint16_t len = (uint16_t)strlen(n);
-            fwrite(&len, 2, 1, f);
-            fwrite(n, 1, len, f);
+            out_write(&out, &len, 2);
+            out_write(&out, n, len);
         }
         for (unsigned i = 0; i < MAX_THREADS; i++) {
             if (threads[i].c.gen != prof_generation()) continue;
-            put32(f, map[i]);
-            put32(f, 0);
-            put64(f, threads[i].tid);
-            fwrite(threads[i].name, 1, sizeof threads[i].name, f);
+            out_put32(&out, map[i]);
+            out_put32(&out, 0);
+            out_put64(&out, threads[i].tid);
+            out_write(&out, threads[i].name, sizeof threads[i].name);
         }
         for (int i = 0; i < nmod; i++) {
-            put64(f, modules[i].base);
-            put64(f, modules[i].size);
-            put64(f, modules[i].bias);
-            put32(f, modules[i].kind);
-            fwrite(modules[i].name, 1, sizeof modules[i].name, f);
+            out_put64(&out, modules[i].base);
+            out_put64(&out, modules[i].size);
+            out_put64(&out, modules[i].bias);
+            out_put32(&out, modules[i].kind);
+            out_write(&out, modules[i].name, sizeof modules[i].name);
         }
         for (uint32_t i = 0; i < used; i++) {
             ProfRec *r = pool + (size_t)i * CHUNK_RECS;
             uint32_t n = 0;
             while (n < CHUNK_RECS && __atomic_load_n(&r[n].kind, __ATOMIC_ACQUIRE)) n++;
-            put32(f, map[chunk_thread[i]]);
-            put32(f, n);
-            fwrite(r, sizeof(ProfRec), n, f);
+            out_put32(&out, map[chunk_thread[i]]);
+            out_put32(&out, n);
+            out_write(&out, r, (size_t)n * sizeof(ProfRec));
             records += n;
         }
         // Final totals and the closing frame do not compete for space in a full recording pool.
         for (unsigned i = 0; i < MAX_THREADS; i++) {
             if (!totals[i]) continue;
-            put32(f, map[i]); put32(f, totals[i]);
+            out_put32(&out, map[i]); out_put32(&out, totals[i]);
             for (unsigned j = 1; j < PROF_MAX_SITES; j++) {
                 if (!threads[i].acc.calls[j]) continue;
                 ProfRec r = {ticks1, threads[i].acc.ticks[j], threads[i].c.acc_frame,
                              j, PROF_ACC | (threads[i].acc.calls[j] << 8)};
-                fwrite(&r, sizeof r, 1, f);
+                out_write(&out, &r, sizeof r);
                 records++;
             }
         }
         if (frame_seen) {
             ProfRec r = {ticks1, 0, atomic_load(&g_prof_frame) + 1, 0, PROF_FRAME};
-            put32(f, 0); put32(f, 1); fwrite(&r, sizeof r, 1, f);
+            out_put32(&out, 0); out_put32(&out, 1); out_write(&out, &r, sizeof r);
             records++;
         }
-        bool failed = ferror(f) != 0;
-        if (fclose(f)) failed = true;
-        if (failed) { remove(path); LOG("[prof] failed writing %s (capture discarded)\n", path); }
+        bool failed = !out_close(&out);
+        if (failed) { out_discard(path); LOG("[prof] failed writing %s (capture discarded)\n", path); }
         else {
             pthread_mutex_lock(&control_lock);
             snprintf(last_file, sizeof last_file, "%s", path);

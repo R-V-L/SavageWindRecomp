@@ -1278,6 +1278,7 @@ void build_items(void) {
                        [](const Item &) { return (int)g_settings.quick_drop; },
                        [](const Item &, int x) { g_settings.quick_drop = x; }, 0));
 
+#ifndef __PROSPERO__
     v.push_back(toggle(P_GAMEPLAY, "Discord Rich Presence",
                        "Your Discord status shows where you are in the game, in the game's language. It talks to the "
                        "Discord app on this computer only, and nothing runs while it is off.",
@@ -1291,6 +1292,7 @@ void build_items(void) {
                            ach_set_enabled(g_settings.achievements);
                        },
                        0));
+#endif
     v.push_back(toggle(P_GAMEPLAY, "Quick replacement from chests",
                        "Choose equipment to drop when its inventory is full after opening a chest, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace_chests; },
@@ -1299,6 +1301,7 @@ void build_items(void) {
                        "Choose equipment to drop when its inventory is full while picking up loose gear, then receive the new item. Requires game version 1.9.0.",
                        [](const Item &) { return (int)g_settings.quick_replace_ground; },
                        [](const Item &, int x) { g_settings.quick_replace_ground = x; }, 0));
+#ifndef __PROSPERO__
     v.push_back(toggle(P_GAMEPLAY, "Achievement rewards",
                        "Some achievements give items, once for each playthrough.",
                        [](const Item &) { return (int)g_settings.achievement_rewards; },
@@ -1324,6 +1327,7 @@ void build_items(void) {
                        "Claim unlocked achievement rewards from the Achievements tab instead of granting them automatically.",
                        [](const Item &) { return (int)g_settings.manual_reward_claim; },
                        [](const Item &, int x) { g_settings.manual_reward_claim = x != 0; }, 0));
+#endif
 
     v.push_back(toggle(P_GAMEPLAY, "Show the map completion rate",
                        "The map's completion percentage shows before the game is cleared.",
@@ -1653,6 +1657,7 @@ void build_items(void) {
     v.push_back(button(P_LANGUAGE, "Restart now",
                        "Starts the game again with these languages. Unsaved progress is lost.", "Restart", A_RESTART, 0));
 
+#ifndef __PROSPERO__
     // Achievements (runtime/achievements.h): one row per achievement, its state where a button's text goes (Unlocked, or
     // how far along it is, or Locked); the description line says what it takes, and when it was unlocked. A does nothing.
     for (int i = 0; i < g_ach_count; i++) {
@@ -1686,6 +1691,7 @@ void build_items(void) {
         };
         v.push_back(it);
     }
+#endif
 
     // Accessibility > Colour vision first (runtime/colour_vision.h; applied at the present, at once), then the assists
     // (runtime/assists.c): applied at once, while playing
@@ -3123,7 +3129,13 @@ extern "C" int rt_opt_pause_tick(void) {
 const uint32_t PAUSE_OPTIONS_BUTTON = 0x4f, PAUSE_ACH_BUTTON = 0x53;
 
 // The System page's setup: whether to add that button
-extern "C" int rt_pause_ach_button(void) { return g_settings.achievements; }  // (none while they are off)
+extern "C" int rt_pause_ach_button(void) {
+#ifdef __PROSPERO__
+    return 0;  // (achievements are off on the PS5: no notification overlay or F1 menu)
+#else
+    return g_settings.achievements;  // (none while they are off)
+#endif
+}
 
 // ... and its text: at str ({char16_t *, u32 length}) the setup has "Nintendo Switch 2 Edition", a string of its code
 extern "C" void rt_pause_ach_text(uint64_t str) {
@@ -3137,13 +3149,20 @@ extern "C" void rt_pause_ach_text(uint64_t str) {
 // The game's own Options screen, as before the Savage Wind menu: Configuration's Home > Use old UI (settings old_ui,
 // read at each press so a change applies at once) or SAVAGEWIND_GAME_OPTIONS_SCREEN=1
 static bool old_ui(void) {
+#ifdef __PROSPERO__
+    return true;  // (no F1 overlay on the PS5: the game's own Options screen is the only menu)
+#else
     static int env = -1;
     if (env < 0) env = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
     return env || g_settings.old_ui;
+#endif
 }
 
 // The System page's button handler (id = the button pressed): the id it goes on with
 extern "C" uint32_t rt_pause_button(uint32_t id) {
+#ifdef __PROSPERO__
+    if (id == PAUSE_ACH_BUTTON) return id;  // (no Achievements button or page on the PS5)
+#endif
     // Options and Achievements open the F1 menu on its Gameplay / Achievements page instead of this screen: it has every
     // setting, the game's own options included (menu.mm tab_gameplay). An id the System page has no case for does
     // nothing there (its switch takes 0x4d..0x53). old_ui: the screen as before.

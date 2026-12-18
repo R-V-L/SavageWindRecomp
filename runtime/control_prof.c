@@ -27,6 +27,11 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #endif
+#ifdef __PROSPERO__
+#include "paths.h"
+#include "storage_ps5.h"
+#include <ps5platform/libc.h>
+#endif
 
 // sampler.c (the legacy `sample` command): status is a static string; start returns NULL on success, an error otherwise.
 const char *sampler_status(void);
@@ -344,7 +349,13 @@ static void cmd_frametrace(int argc, char **argv, ControlReply *r) {
     }
     if (argc == 3 && !strcmp(argv[1], "dump")) {
         ft_on = false;
+#ifdef __PROSPERO__
+        char *buf = NULL;
+        size_t len = 0;
+        FILE *f = ps5_open_memstream(&buf, &len);
+#else
         FILE *f = fopen(argv[2], "w");
+#endif
         if (!f) { control_fail(r, "frametrace: cannot write %s: %s", argv[2], strerror(errno)); return; }
         fprintf(f, "end_ms,frame_ms,builds,build_ms,build_waits,build_wait_ms,upload_mb,tex_mb,astc_ms,astc_mb,gpu_wait_ms,"
                    "file_reads,file_mb,file_ms,valloc_ms,present_ms,faults,hard_faults,main_ms,render_ms,recorder_ms\n");
@@ -361,6 +372,10 @@ static void cmd_frametrace(int argc, char **argv, ControlReply *r) {
                     d[PC_COUNT + 3] / 1e3, d[PC_COUNT + 4] / 1e3);
         }
         bool ok = fclose(f) == 0;
+#ifdef __PROSPERO__
+        if (ok) ok = rt_storage_replace(argv[2], buf, len) == 0;
+        free(buf);
+#endif
         if (!ok) { control_fail(r, "frametrace: writing %s failed", argv[2]); return; }
         control_field_int(r, "frames", ft_n);
         control_field_num(r, "cost_us_avg", ft_n ? ft_cost_ns / 1e3 / ft_n : 0);

@@ -47,6 +47,11 @@
 #include "../hash.h"
 #include "../rt.h"
 #include "text_redraw.h"
+#ifdef __PROSPERO__
+#include "../paths.h"
+#include "../storage_ps5.h"
+#include <ps5platform/libc.h>
+#endif
 
 #define PAD 3               // empty texels around a cell, for the interpolation and the smoothing
 #define ZOOM 8              // contour grid points per texel
@@ -1180,7 +1185,11 @@ static GlyphsHeader glyphs_header(const SheetJob *job, uint64_t key, uint32_t nc
 static bool glyphs_load(SheetJob *job, const char *dir, uint64_t key) {
     char path[600];
     glyphs_path(path, sizeof path, dir, key);
+#ifdef __PROSPERO__
+    FILE *f = rt_data_fopen(path, "rb");
+#else
     FILE *f = fopen(path, "rb");
+#endif
     if (!f) return false;
     const uint32_t per = (uint32_t)job->info->cols * job->info->rows;
     const float W = (float)(job->info->cell_w + 2 * PAD), H = (float)(job->info->cell_h + 2 * PAD);
@@ -1206,7 +1215,11 @@ static bool glyphs_load(SheetJob *job, const char *dir, uint64_t key) {
     fclose(f);
     if (!ok) {
         LOG("[text] %s: not valid, made again\n", path);
+#ifdef __PROSPERO__
+        rt_storage_unlink(path);
+#else
         remove(path);
+#endif
         for (uint32_t c = 0; c < per; c++) free(job->cells[c].count), free(job->cells[c].pts);
         memset(job->cells, 0, sizeof(CellOutlines) * per);
     }
@@ -1216,14 +1229,28 @@ static bool glyphs_load(SheetJob *job, const char *dir, uint64_t key) {
 static void glyphs_store(const SheetJob *job, const char *dir, uint64_t key) {
     char path[600], tmp[640];
     snprintf(path, sizeof path, "%s/text", dir);
+#ifdef __PROSPERO__
+    rt_storage_mkdirs(path);
+#else
     mkdir(path, 0755);
+#endif
     glyphs_path(path, sizeof path, dir, key);
+#ifndef __PROSPERO__
     snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)job);
+#else
+    (void)tmp;
+#endif
     const uint32_t per = (uint32_t)job->info->cols * job->info->rows;
     uint32_t ncells = 0;
     for (uint32_t c = 0; c < per; c++) ncells += job->cells[c].n > 0;
     GlyphsHeader h = glyphs_header(job, key, ncells);
+#ifdef __PROSPERO__
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *f = ps5_open_memstream(&buf, &len);
+#else
     FILE *f = fopen(tmp, "wb");
+#endif
     bool ok = f && fwrite(&h, sizeof h, 1, f) == 1;
     for (uint32_t c = 0; ok && c < per; c++) {
         const CellOutlines *co = &job->cells[c];
@@ -1233,8 +1260,13 @@ static void glyphs_store(const SheetJob *job, const char *dir, uint64_t key) {
              fwrite(co->pts, sizeof(float) * 2, (size_t)co->npts, f) == (size_t)co->npts;
     }
     if (f && fclose(f)) ok = false;
+#ifdef __PROSPERO__
+    ok = ok && rt_storage_replace(path, buf, len) == 0;
+    free(buf);
+#else
     ok = ok && !rename(tmp, path);  // (a sheet's outlines are made once a run: nothing is there yet)
     if (f && !ok) remove(tmp);
+#endif
     if (!ok) LOG("[text] could not keep %s: these glyphs are made again next time\n", path);
 }
 

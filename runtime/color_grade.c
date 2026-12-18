@@ -13,6 +13,9 @@
 #include "platform.h"
 #include "rt.h"
 #include "settings.h"
+#ifdef __PROSPERO__
+#include "storage_ps5.h"
+#endif
 
 #ifdef _WIN32
 #define SEP "\\"
@@ -129,7 +132,11 @@ int color_lut_list(void) {
             g_luts[1] = t;
         }
     const char *user = color_lut_folder();
+#ifdef __PROSPERO__
+    rt_storage_mkdirs("luts");  // (made for the player to drop files into, through the broker)
+#else
     mkdir(user, 0755);  // (made for the player to drop files into)
+#endif
     scan(user, "");
     return g_nluts;
 }

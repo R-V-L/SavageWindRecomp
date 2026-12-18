@@ -21,7 +21,9 @@
 #include <libavutil/sha.h>
 
 #include "../achievements.h"
+#ifndef ROMFS_PACKAGE
 #include "../dlc_check.h"
+#endif
 #include "../benchmark.h"
 #include "../game_sites.h"
 #include "../hle.h"
@@ -2792,6 +2794,7 @@ static void aoc_dir(int index, char *out, size_t n) {
 
 uint64_t fs_aoc_base_id(void) { return (g_program_id & ~0xFFFull) + 0x1000; }
 
+#ifndef ROMFS_PACKAGE
 // Whether the DLC set up can be given to the game at all (#1180): an aoc1 without the DLC's data (a missing folder
 // such as Game/ or Pack/, no System/AocVersion.txt, or the second pack's 1-file folder in aoc1's place) made the game
 // crash on the start screen as soon as it mounted it; without it the game runs, as with no DLC. Only missing videos
@@ -2810,6 +2813,7 @@ static bool aoc_usable(void) {
     }
     return usable;
 }
+#endif
 
 bool fs_aoc_present(int index) {
 #ifdef ROMFS_PACKAGE
@@ -3212,6 +3216,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         int r = req->cmd == 1 ? rt_storage_unlink(p) : req->cmd == 2 ? rt_storage_mkdir(p) :
                 req->cmd == 3 ? rt_storage_rmdir(p) : rt_storage_rename(p, p2);
         if (r < 0) { errno = -r; resp->result = errno_result(); }
+        else if (req->cmd == 5 || req->cmd == 6) {
+            if (strlen(p2) >= 13 && !strcmp(p2 + strlen(p2) - 13, "game_data.sav")) ach_set_active(p2);
+            save_written(p2);
+        }
         break;
     }
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
@@ -3369,7 +3377,11 @@ SERVICE("fsp-srv", fsp_srv) {
     case 200: ipc_return_object(resp, open_romfs_storage()); break;  // OpenDataStorageByCurrentProcess
     case 202: {  // OpenDataStorageByDataId: add-on content, or system data archives (not available)
         uint64_t id = IN(uint64_t, 8), base = fs_aoc_base_id();
+#ifdef ROMFS_PACKAGE
+        Service *aoc = id > base && id <= base + AOC_MAX ? open_aoc_storage((int)(id - base)) : NULL;
+#else
         Service *aoc = id > base && id <= base + AOC_MAX && aoc_usable() ? open_aoc_storage((int)(id - base)) : NULL;
+#endif
         if (aoc) { ipc_return_object(resp, aoc); break; }
         LOG("[fs] OpenDataStorageByDataId %llx (not available)\n", (unsigned long long)id);
         resp->result = MAKE_RESULT(2, 1001);

@@ -50,6 +50,7 @@ title_files = (
     'eboot.bin', 'storagebroker.elf', 'sce_module/libc.prx', 'sce_sys/param.json', 'sce_sys/icon0.png',
     'home-art-original-icon0.png', 'FiraSans-SemiBold.ttf', 'FiraSans-OFL.txt',
     'fonts/OpenSans.ttf', 'notices/OPENSANS.txt', 'notices/FREETYPE.txt',
+    'colour-luts/Dormant.cube', 'colour-luts/Ember.cube', 'colour-luts/Savage_Wind.cube', 'colour-luts/README.md',
     'network.fgw', 'MihawkGen-LICENSE.md', 'MihawkGen-THIRD_PARTY_NOTICES.txt',
     'FidelityFX-LICENSE.txt', 'realesr-animevideov3-x2.param', 'realesr-animevideov3-x4.param',
     'realesr-animevideov3-x4.bin', 'REAL-ESRGAN-LICENSE.txt', 'NCNN-LICENSE.txt',

@@ -45,6 +45,9 @@ const int g_ntext_languages = sizeof g_text_languages / sizeof g_text_languages[
 // (every menu text asks, through language_text_code: a stat a call was hundreds a frame with the overlay up; the answer
 // is looked at again at most once a second, as a setup may extract the pack meanwhile)
 static bool has_thai(void) {
+#ifdef __PROSPERO__
+    return true;  // (the PS5 title runs validated 1.9.0 packages, which include the Thai pack; no extracted/romfs folder)
+#else
     static bool have;
     static uint64_t checked_ns;
     uint64_t now = plat_now_ns();
@@ -55,6 +58,7 @@ static bool has_thai(void) {
     snprintf(p, sizeof p, "%s/extracted/romfs/Pack/Bootup_THth.pack", rt_data_root());
     have = stat(p, &st) == 0;
     return have;
+#endif
 }
 
 int language_text_count(void) { return has_thai() ? g_ntext_languages : g_ntext_languages - 1; }

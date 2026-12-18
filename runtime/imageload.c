@@ -15,6 +15,9 @@
 #include <string.h>
 
 #include "imageload.h"
+#ifdef __PROSPERO__
+#include "storage_ps5.h"
+#endif
 
 bool rt_image_info(const char *path, int *w, int *h) {
     int n;
@@ -26,18 +29,6 @@ unsigned char *rt_image_rgba(const char *path, int *w, int *h) { return stbi_loa
 const char *rt_image_error(void) { return stbi_failure_reason(); }
 
 void rt_image_free(void *px) { stbi_image_free(px); }
-
-bool rt_save_png(const char *path, const unsigned char *rgba, int w, int h) {
-    if (w <= 0 || h <= 0) return false;
-    size_t n = (size_t)w * (size_t)h * 4;
-    unsigned char *px = malloc(n);
-    if (!px) return false;
-    memcpy(px, rgba, n);
-    for (size_t i = 3; i < n; i += 4) px[i] = 255;
-    bool ok = stbi_write_png(path, w, h, 4, px, w * 4) != 0;
-    free(px);
-    return ok;
-}
 
 typedef struct { unsigned char *p; size_t n, cap; bool failed; } PngBuf;
 static void png_put(void *ctx, void *data, int size) {
@@ -51,6 +42,25 @@ static void png_put(void *ctx, void *data, int size) {
     }
     memcpy(b->p + b->n, data, (size_t)size);
     b->n += (size_t)size;
+}
+
+bool rt_save_png(const char *path, const unsigned char *rgba, int w, int h) {
+    if (w <= 0 || h <= 0) return false;
+    size_t n = (size_t)w * (size_t)h * 4;
+    unsigned char *px = malloc(n);
+    if (!px) return false;
+    memcpy(px, rgba, n);
+    for (size_t i = 3; i < n; i += 4) px[i] = 255;
+#ifdef __PROSPERO__
+    PngBuf b = {0};
+    bool ok = stbi_write_png_to_func(png_put, &b, w, h, 4, px, w * 4) && !b.failed &&
+              b.n && rt_storage_replace(path, b.p, b.n) == 0;
+    free(b.p);
+#else
+    bool ok = stbi_write_png(path, w, h, 4, px, w * 4) != 0;
+#endif
+    free(px);
+    return ok;
 }
 
 unsigned char *rt_png_encode(const unsigned char *rgba, int w, int h, size_t *len) {

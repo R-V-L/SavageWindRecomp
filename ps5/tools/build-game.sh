@@ -147,7 +147,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/achievements_rewards.c runtime/achievements_sound.c runtime/achievements_synth.c runtime/achievements_watch.c \
     runtime/amiibo.c runtime/blood_moon.c runtime/bookmarks.c runtime/camera_stealth.c runtime/collectibles.c \
     runtime/collectibles_map.c runtime/collectibles_table.c runtime/colour_vision.c runtime/control_places.c \
-    runtime/discord_rpc.c runtime/dlc_check.c runtime/dsu.c runtime/free_sprint.c runtime/game_flags.c runtime/game_place.c \
+    runtime/discord_rpc.c runtime/dsu.c runtime/free_sprint.c runtime/game_flags.c runtime/game_place.c \
     runtime/pinyin.c \
     runtime/improved_horse.c runtime/items.c runtime/ksync.c runtime/mods.c runtime/music_volume.c \
     runtime/place_display.c runtime/prof.c runtime/prof_sampler.c runtime/quick_drop.c runtime/quick_drop_action.c \
@@ -184,6 +184,9 @@ cp "$broker" "$app/storagebroker.elf"
 # The button prompts' label font (runtime/nvn/glyphs.c: rt_resource, /app0), with its licence
 cp third_party/fonts/FiraSans/FiraSans-SemiBold.ttf "$app/FiraSans-SemiBold.ttf"
 cp third_party/fonts/FiraSans/OFL.txt "$app/FiraSans-OFL.txt"
+# The colour LUTs that ship with the app (runtime/color_grade.c: rt_resource, /app0), CC0
+mkdir -p "$app/colour-luts"
+cp third_party/luts/*.cube third_party/luts/README.md "$app/colour-luts/"
 mkdir -p "$app/fonts" "$app/notices"
 cp "$opensans" "$app/fonts/OpenSans.ttf"
 cp ps5/release/notices/OPENSANS.txt "$app/notices/OPENSANS.txt"

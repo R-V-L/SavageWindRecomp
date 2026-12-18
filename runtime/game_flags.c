@@ -12,7 +12,11 @@
 
 #include "achievements.h"
 #include "game_flags.h"
+#include "paths.h"
 #include "services/save_profiles.h"
+#ifdef __PROSPERO__
+#include "storage_ps5.h"
+#endif
 
 typedef struct { const char *name; bool s32; int def, lo, hi; } GameOpt;
 static const GameOpt k_opts[GOPT_COUNT] = {
@@ -52,7 +56,13 @@ static void option_path(char *out, size_t cap) {
 static bool file_get(uint32_t hash, uint32_t *v) {
     char path[1100];
     option_path(path, sizeof path);
+#ifdef __PROSPERO__
+    char host[4200];
+    if (!rt_data_path(path, host, sizeof host)) return false;
+    FILE *f = fopen(host, "rb");
+#else
     FILE *f = fopen(path, "rb");
+#endif
     if (!f) return false;
     uint32_t head[3], pair[2];
     bool found = false;
@@ -63,9 +73,43 @@ static bool file_get(uint32_t hash, uint32_t *v) {
     return found;
 }
 
+#ifdef __PROSPERO__
+// option.sav is written through the storage broker; paths are relative to the data root.
+static bool option_broker_path(const char *path, char *out, size_t n) {
+    const char *root = rt_data_root();
+    size_t rl = root ? strlen(root) : 0;
+    if (path[0] == '/' && rl && !strncmp(path, root, rl) && (path[rl] == '/' || !path[rl])) {
+        const char *rel = path + rl;
+        while (*rel == '/') rel++;
+        snprintf(out, n, "%s", rel);
+    } else if (path[0] != '/' && path[0] != '\\') {
+        snprintf(out, n, "%s", path);
+    } else {
+        out[0] = 0;
+    }
+    return out[0] != 0;
+}
+#endif
+
 static bool file_set(uint32_t hash, uint32_t v) {
     char path[1100];
     option_path(path, sizeof path);
+#ifdef __PROSPERO__
+    char host[4200], broker[1100];
+    if (!rt_data_path(path, host, sizeof host) || !option_broker_path(path, broker, sizeof broker)) return false;
+    FILE *f = fopen(host, "rb");
+    if (!f) return false;
+    uint32_t head[3], pair[2];
+    bool done = false;
+    if (fread(head, 4, 3, f) == 3)
+        for (long at = 12; fread(pair, 4, 2, f) == 2; at += 8)
+            if (pair[0] == hash) {
+                done = rt_storage_write(broker, &v, 4, (uint64_t)at + 4) == 4;
+                break;
+            }
+    fclose(f);
+    return done;
+#else
     FILE *f = fopen(path, "r+b");
     if (!f) return false;
     uint32_t head[3], pair[2];
@@ -78,6 +122,7 @@ static bool file_set(uint32_t hash, uint32_t v) {
             }
     fclose(f);
     return done;
+#endif
 }
 
 static int clamp(int id, int v) {
