@@ -50,3 +50,6 @@ int main(void) {
     rt_gyro_scene_actor(NULL,actor,actor);pc_gyro_scene_tick();assert(!pc_gyro_scene_active());
     puts("activation, pause/resume, timeout/exit/reset and unsupported version PASS");
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

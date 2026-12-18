@@ -261,3 +261,6 @@ int main(void) {
     scaled_accel();
     return 0;
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

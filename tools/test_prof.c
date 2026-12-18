@@ -12,6 +12,9 @@
 
 #include "prof.h"
 
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+
 // what sampler.c takes from the kernel: the threads to sample (the workers of the test)
 #include <pthread.h>
 #include "kernel.h"

@@ -90,3 +90,6 @@ int main(void){
 
 void photo_pad(uint32_t buttons) { (void)buttons; }
 uint64_t quick_replace_buttons(uint64_t b) { return b; }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

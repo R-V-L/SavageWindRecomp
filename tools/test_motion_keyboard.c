@@ -266,3 +266,6 @@ int main(void) {
     arcball_composition();
     dualstick_turns();
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

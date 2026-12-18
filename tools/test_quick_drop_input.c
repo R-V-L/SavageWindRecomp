@@ -108,3 +108,14 @@ bool quick_replace_active(void) { return false; }
 bool quick_replace_card_drop_allowed(void) { return false; }
 bool quick_replace_card_sort_allowed(uint64_t screen) { (void)screen; return false; }
 uint64_t quick_replace_buttons(uint64_t b) { return b | replacement_retry; }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+
+GameSites g_site;
+bool game_options_hold_a(void) { return false; }
+int wheel_zoom_context(uint64_t screen_mgr, uint64_t state_field) { (void)screen_mgr; (void)state_field; return WZ_NONE; }
+WheelZoomPulse wheel_zoom_read(int ctx, uint64_t frame) { (void)ctx; (void)frame; return (WheelZoomPulse){0}; }
+int game_opt_get(int id) { (void)id; return 0; }
+void act_jump_swap(bool on) { (void)on; }
+bool act_sprint_custom(void) { return false; }

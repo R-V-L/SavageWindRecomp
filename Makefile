@@ -720,7 +720,7 @@ test-ps5-input: $(B)/test_ps5_input
 .PHONY: test-ps5-input
 
 # PS5 guest-memory access checks against a host-backed synthetic guest range.
-PS5_PLATFORM_HEADERS ?= ../forever/PS5_PayloadSDK/platform/include
+PS5_PLATFORM_HEADERS ?= $(if $(wildcard ../forever/PS5_PayloadSDK/platform/include/ps5platform/kernel.h),../forever/PS5_PayloadSDK/platform/include,tests/ps5_test_include)
 $(B)/test_ps5_control_memory: tests/test_ps5_control_memory.c runtime/ps5/control_memory.c \
                               runtime/ps5/control_memory.h runtime/platform.h
 	@mkdir -p $(B)
@@ -731,6 +731,11 @@ test-ps5-control-memory: $(B)/test_ps5_control_memory
 	$(B)/test_ps5_control_memory
 
 .PHONY: test-ps5-control-memory
+
+test-ps5-triage:
+	bash tools/test_ps5_triage.sh
+
+.PHONY: test-ps5-triage
 
 $(B)/test_ps5_control_auth: tests/test_ps5_control_auth.c runtime/ps5/control_auth.h
 	@mkdir -p $(B)

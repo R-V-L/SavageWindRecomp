@@ -386,3 +386,11 @@ int main(void) {
 }
 
 uint64_t quick_replace_buttons(uint64_t b) { return b; }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+
+bool benchmark_on(void) { return false; }
+void wheel_zoom_wheel(float y) { (void)y; }
+int wheel_zoom_context(uint64_t screen_mgr, uint64_t state_field) { (void)screen_mgr; (void)state_field; return WZ_NONE; }
+WheelZoomPulse wheel_zoom_read(int ctx, uint64_t frame) { (void)ctx; (void)frame; return (WheelZoomPulse){0}; }

@@ -44,12 +44,12 @@ int32_t scePadOpen(int32_t user, int32_t type, int32_t index, const void *params
 int32_t scePadClose(int32_t handle) { assert(handle == open_result); closes++; return 0; }
 static PadRecord batch[PAD_RECORDS];
 static int32_t nbatch;
-static int32_t motion_state = -1, tilt_state = -1, deadband_state = -1, resets, vib_calls, vib_result;
+static int32_t motion_state = -1, tilt_state = -1, deadband_state = -1, orientation_resets, vib_calls, vib_result;
 static PadVibration vib;
 int32_t scePadSetMotionSensorState(int32_t h, bool on) { assert(h == open_result); motion_state = on; return 0; }
 int32_t scePadSetTiltCorrectionState(int32_t h, bool on) { assert(h == open_result); tilt_state = on; return 0; }
 int32_t scePadSetAngularVelocityDeadbandState(int32_t h, bool on) { assert(h == open_result); deadband_state = on; return 0; }
-int32_t scePadResetOrientation(int32_t h) { assert(h == open_result); resets++; return 0; }
+int32_t scePadResetOrientation(int32_t h) { assert(h == open_result); orientation_resets++; return 0; }
 int32_t scePadReadState(int32_t h, void *record) { assert(h == open_result); memset(record, 0, sizeof(PadRecord)); return 0; }
 int32_t scePadGetControllerInformation(int32_t h, PadInformation *info) {
     assert(h == open_result);
@@ -256,7 +256,7 @@ int main(void) {
 
     // Motion: configured at the connection (sensors on, tilt correction and deadband off, orientation reset); each
     // record's readings as SDL sensor events once input.c turns them on, at the record's time, G -> m/s^2
-    assert(motion_state == 1 && tilt_state == 0 && deadband_state == 0 && resets == 1);
+    assert(motion_state == 1 && tilt_state == 0 && deadband_state == 0 && orientation_resets == 1);
     assert(SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL));
     PadRecord m3[3] = {rec(PAD_CIRCLE), rec(PAD_CIRCLE), rec(PAD_CIRCLE)};
     poll_with(m3, 3);
@@ -301,7 +301,7 @@ int main(void) {
     SDL_CloseGamepad(gp);
     r = rec(0);
     poll_with(&r, 1);
-    assert(count(SDL_EVENT_GAMEPAD_ADDED) == 1 && resets == 2);
+    assert(count(SDL_EVENT_GAMEPAD_ADDED) == 1 && orientation_resets == 2);
     SDL_JoystickID id2 = find(SDL_EVENT_GAMEPAD_ADDED, 0)->gdevice.which;
     assert(id2 != id && !SDL_OpenGamepad(id) && (gp = SDL_OpenGamepad(id2)) && SDL_GetGamepadID(gp) == id2);
     m3[0] = rec(0);
@@ -531,3 +531,14 @@ int main(void) {
     printf("test_ps5_input: ok\n");
     return 0;
 }
+
+// Host stubs for the surrounding runtime (input/bindings log and read these)
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+GameSites g_site;
+bool settings_steam_deck(void) { return false; }
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }
+bool input_toggle_sprint_action(bool held) { return held; }
+bool framepace_dialogue_ui(void) { return false; }
+bool input_cam_live(void) { return false; }
+uint64_t SDL_GetTicksNS(void) { return now_ns; }

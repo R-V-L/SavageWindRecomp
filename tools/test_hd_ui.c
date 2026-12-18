@@ -67,3 +67,6 @@ int main(void) {
     assert(!unlink(path)); assert(!unlink(colour_path)); assert(!unlink(rg_path)); assert(!unlink(manifest)); assert(!unlink(diag)); assert(!rmdir(dir)); assert(!rmdir(root));
     puts("HD UI DDS lookup and validation passed"); return 0;
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

@@ -57,3 +57,6 @@ int main(void) {
     blood_moon_frame();
     puts("blood moon: relief layout, no world, title, waiting behind a menu and reset passed");
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

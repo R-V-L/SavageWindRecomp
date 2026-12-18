@@ -1,5 +1,6 @@
 // Exercise the actual Options hooks with the real capture engine and synthetic guest rows.
 #include <cassert>
+#include <cstring>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -22,7 +23,7 @@ int graphics_preset_current(void) { abort(); }
 void graphics_preset_apply(int) { abort(); }
 int settings_aa_row(void) { abort(); }
 void settings_aa_row_set(int) { abort(); }
-int graphics_preset_count(void) { abort(); }
+int graphics_preset_count(int kind) { (void)kind; abort(); }
 bool settings_handheld(void) { return false; }
 bool settings_steam_deck(void) { return false; }
 int fps_choices(const int **list) { static const int l[] = FPS_CHOICES; *list = l; return (int)(sizeof l / sizeof *l); }
@@ -74,6 +75,11 @@ void guest_call(Cpu *c, uint64_t fn) {
     help_count++;
     c->x[19] = 0xdead; c->v[0] = 42;
 }
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+void hdr_look_store(int slot) { (void)slot; abort(); }
+void ach_info(int index, AchInfo *out) { (void)index; memset(out, 0, sizeof *out); }
+bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }
 }
 
 int main() {

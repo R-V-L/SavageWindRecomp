@@ -11,6 +11,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "prof.h"
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 #include "kernel.h"
 
 static pthread_t sampled;

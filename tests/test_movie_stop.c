@@ -220,3 +220,15 @@ int main(void) {
     printf("movie stop tests passed\n");
     return 0;
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+
+bool fs_romfs_file(const char *path, int *image, uint64_t *off, uint64_t *size) {
+    (void)path; (void)image; (void)off; (void)size;
+    return false;
+}
+ssize_t fs_romfs_pread(int image, void *dst, uint64_t n, uint64_t off) {
+    (void)image; (void)dst; (void)n; (void)off;
+    return -1;
+}

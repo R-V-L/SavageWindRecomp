@@ -3,6 +3,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../runtime/hle.h"
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 // The test calls the host entry points directly; don't root unrelated guest imports in HLE sections.
 #undef HLE_FUNC
 #define HLE_FUNC(sym, fn) static void fn(Cpu *c)

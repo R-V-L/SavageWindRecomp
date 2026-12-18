@@ -155,3 +155,6 @@ int main(int argc, char **argv) {
 
     puts("PASS: game_place");
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

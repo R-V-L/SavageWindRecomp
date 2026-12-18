@@ -166,3 +166,6 @@ int main(void) {
     puts("vibration: HID packets, batching, motors, focus, disconnect, async rumble and reboot checks passed");
     return 0;
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

@@ -74,7 +74,7 @@ jobs:
           make B=build/ps5-ci \
             test-ps5-video-defaults test-wheel-zoom test-ps5-audio test-output-scale \
             test-ps5-control-auth test-swkbd test-save-convert test-game-file-size \
-            test-file-size-cache test-control test-console test-hour
+            test-file-size-cache test-control test-console test-hour test-ps5-triage
       - name: Standalone host checks
         run: |
           set -euo pipefail

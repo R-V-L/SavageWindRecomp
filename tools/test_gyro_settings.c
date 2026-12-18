@@ -31,3 +31,6 @@ int main(int argc, char **argv) {
     settings_save();
     printf("PASS: load keyboard=%s drag=%s, toggle and save for next boot\n", argv[2], argv[3]);
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}

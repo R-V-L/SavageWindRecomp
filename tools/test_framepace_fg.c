@@ -66,3 +66,14 @@ int main(void) {
     else printf("all passed\n");
     return failed != 0;
 }
+
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
+
+int ui_layout_map_mode(uint64_t screen) { (void)screen; return -1; }
+bool menu_is_open(void) { return false; }
+void kernel_dump_threads(void) {}
+void gamelib_sync(void) {}
+void freecam_frame(void) {}
+bool freecam_active(void) { return false; }
+float assists_speed_scale(float ratio, bool active) { (void)active; return ratio; }
