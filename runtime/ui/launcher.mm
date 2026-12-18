@@ -27,6 +27,7 @@
 
 #include "i18n.h"
 #include "file_size_cache.h"
+#include "../version.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
@@ -99,8 +100,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 }
 #endif
 
-// The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
-#define SAVAGEWIND_VERSION "0.4.1-alpha.4"
+// The version this build is (runtime/version.h, also read by the Makefile and release scripts).
 extern "C" const char *rt_version(void) { return SAVAGEWIND_VERSION; }  // (the title screen's version line: fs.c)
 
 // ------------------------------------------------------------------ game files

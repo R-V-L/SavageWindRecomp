@@ -153,7 +153,7 @@ files.
 
 ## 2026-10-27 — NSP inputs, keys, nstool2 and ProsperoEden
 
-User inputs under `/home/bizkut/Downloads/Wind`: base `01007EF00011E000` v0 (Program NCA 14,474,805,248 bytes) and
+User-supplied inputs in a local Wind folder: base `01007EF00011E000` v0 (Program NCA 14,474,805,248 bytes) and
 update `01007EF00011E800` v1114112 / 1.9.0 (Program NCA 988,376,064 bytes), each with a generic AES-CBC ticket.
 No key bytes were printed or retained in evidence.
 

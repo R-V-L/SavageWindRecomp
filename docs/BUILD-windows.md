@@ -35,7 +35,7 @@ Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, 
 `GEN_PY="py -3.14"`, as long as unicorn and capstone have wheels for it). `make dist` also makes the slim compiler
 (`tools/zig_slim.sh`: only the headers the game code includes, and zig's runtime built ahead of time), so the
 start screen's build doesn't compile zig's own libraries on the player's machine. The version is
-`SAVAGEWIND_VERSION` in `runtime/ui/launcher.mm`. Before a release, test the zip as a player would: extract it to a
+`SAVAGEWIND_VERSION` in `runtime/version.h`. Before a release, test the zip as a player would: extract it to a
 new folder, run it with a PATH without MSYS2, set up the game files from the start screen and play.
 
 The zip's `Savage Wind/` folder holds `savagewind.exe` (icon from `docs/icon/icon.ico`, via windres),

@@ -2,11 +2,12 @@
 // overlay. Each answers as the desktop runtime does with no such device or feature.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../rt.h"
+#include "../version.h"
 #include "../perfmon.h"
 #include "../ui/menu.h"
 #include <stdint.h>
 
-const char *rt_version(void) { return "0.3.1-alpha.3"; }
+const char *rt_version(void) { return SAVAGEWIND_VERSION; }
 
 // ---- the input devices are runtime/ps5/input.c behind runtime/hle/input.c and bindings.c (as on desktop); the
 // button prompts runtime/nvn/glyphs.c; Savage Wind's Options pages runtime/ui/game_options.mm

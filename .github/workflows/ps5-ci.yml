@@ -1,0 +1,110 @@
+# Fast, hosted checks for the PS5 branch. These need no game files, no pinned console dependencies and no PS5:
+# syntax and hygiene checks, Python checks, and host tests that build without SDL. The heavy console build stays in
+# ps5-release.yml on the self-hosted runner (tag pushes and manual candidate runs).
+name: PS5 checks
+
+on:
+  push:
+    branches: [ps5]
+  pull_request:
+    branches: [ps5]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tracked files contain no game data or keys
+        run: |
+          bad=$(git ls-files | grep -iE \
+            '(^|/)(extracted|generated[^/]*|input|dump|keys|save)/|(^|/)(main|main\.npdm|rtld|sdk|subsdk[0-9]+)$|\.(keys|xci|xcz|nsp|nsz|nca|nso|nro|bfttf|bfotf|sav|sarc|ssarc|pack|bfres|sbfres|bntx|sbactorpack|msbt|byml|sbyml|bfstm|bwav|bars|bfevfl)$' || true)
+          if [ -n "$bad" ]; then
+            printf 'Forbidden game or key files are tracked:\n%s\n' "$bad" >&2
+            exit 1
+          fi
+      - name: Shell scripts parse
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            head -1 "$f" | grep -qE '^#!.*(bash|sh)' || continue
+            if ! bash -n "$f"; then
+              echo "Syntax error: $f" >&2
+              fail=1
+            fi
+          done < <(git ls-files '*.sh' 'ps5/tools/*')
+          exit "$fail"
+      - name: Python files and manifests parse
+        run: |
+          python3 - <<'PY'
+          import ast, json, pathlib, subprocess
+          files = subprocess.check_output(['git', 'ls-files', '*.py'], text=True).splitlines()
+          for f in files:
+              ast.parse(pathlib.Path(f).read_text(encoding='utf-8'), filename=f)
+          for f in ('ps5/sce_sys/param.json',):
+              json.loads(pathlib.Path(f).read_text(encoding='utf-8'))
+          print(f'parsed {len(files)} Python files and PS5 manifest')
+          PY
+      - name: Menu translations
+        run: python3 tools/i18n_check.py
+      - name: Python host tests
+        run: |
+          python3 tools/test_botw_save_convert.py
+          python3 tools/test_gyro_site.py
+          python3 tools/test_perfmon_gpu.py
+          python3 ps5/tools/test_check_title_imports.py
+          python3 -m unittest tools.test_swctl
+          python3 -m tools.test_swbench
+
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make host tests without SDL
+        run: |
+          make B=build/ps5-ci \
+            test-ps5-video-defaults test-wheel-zoom test-ps5-audio test-output-scale \
+            test-ps5-control-auth test-swkbd test-save-convert test-game-file-size \
+            test-file-size-cache test-control test-console test-hour
+      - name: Standalone host checks
+        run: |
+          set -euo pipefail
+          mkdir -p build/ps5-ci/standalone
+          out=build/ps5-ci/standalone
+          clang -std=c11 -O2 tools/test_home_art_gate.c -o "$out/test_home_art_gate"
+          "$out/test_home_art_gate"
+          clang -std=c11 -O2 tools/test_dynamic_resolution.c runtime/ps5/dynamic_resolution.c -lm -o "$out/test_dynamic_resolution"
+          "$out/test_dynamic_resolution"
+          clang -std=c11 -O2 tools/test_text_sdf.c -lm -pthread -o "$out/test_text_sdf"
+          "$out/test_text_sdf"
+          clang -std=c11 -Wall -Wextra tests/test_ps5_keyboard_utf.c -o "$out/test_ps5_keyboard_utf"
+          "$out/test_ps5_keyboard_utf"
+          clang -std=c11 -Wall -Wextra tests/test_ps5_keyboard.c -o "$out/test_ps5_keyboard"
+          "$out/test_ps5_keyboard"
+          clang -std=c11 -O2 tests/test_ps5_control_auth.c -o "$out/test_ps5_control_auth"
+          "$out/test_ps5_control_auth"
+          clang -std=c11 -O2 tests/test_ps5_motion_sensor.c -lm -o "$out/test_ps5_motion_sensor"
+          "$out/test_ps5_motion_sensor"
+          clang -O1 tests/test_hud_scale.c -lm -o "$out/test_hud_scale"
+          "$out/test_hud_scale"
+          clang -O2 tests/test_cursor_math.c -lm -o "$out/test_cursor_math"
+          "$out/test_cursor_math"
+          clang -O1 -ffunction-sections -fdata-sections tests/test_output_scale.c -Wl,--gc-sections -lpthread -lm -o "$out/test_output_scale"
+          "$out/test_output_scale"
+          clang tools/test_fd_census.c -o "$out/test_fd_census"
+          "$out/test_fd_census"
+          clang -std=c11 -O2 tools/test_idle_retention.c -o "$out/test_idle_retention"
+          "$out/test_idle_retention"
+          clang -O2 -Iruntime tools/test_startup_splash_source.c -o "$out/test_startup_splash_source"
+          "$out/test_startup_splash_source"
+          clang -O1 -Iruntime tools/test_action_prompt_layout.c -o "$out/test_action_prompt_layout"
+          "$out/test_action_prompt_layout"
