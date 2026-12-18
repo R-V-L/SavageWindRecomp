@@ -65,6 +65,13 @@ typedef struct {
     const uint8_t *code;   // first instruction group
     size_t ninsts;         // number of 8-byte words to scan
     int stage;
+    bool rt_refl;          // one of the game's light composition passes with a cube reflection (maxwell_rt_refl_pass)
+    int rt_radd;           // ... or one without (maxwell_rt_radd_pass: 1; 2: the characters')
+    bool rt_gi;            // one of the game's light composition passes, with ray-traced indirect light (maxwell_rt_gi_pass)
+    bool rt_shadow;        // one of the game's deferred sun shadow passes, with ray traced shadows on (maxwell_rt_shadow_pass)
+    bool rt_lb;            // one of the game's light composition passes, with the light buffer smoothed (maxwell_rt_comp_pass)
+    bool wet;              // one of the game's wet lighting passes, with Video > Wet grass fix on (maxwell_wet_lighting)
+    int stars;             // the night sky's stars (maxwell_stars): 1 their vertex shader, 2 their fragment shader
     const ShaderKey *key;
     ShaderInfo *info;
     Str body;
@@ -103,6 +110,7 @@ typedef struct {
     // (cb3..cb16) read from the motion history (ph, at the push constants' pb offsets), the outputs to locals
     bool rw_prev;
     bool drs;               // this translation's PS5 used-rectangle variant
+    bool uses_gather;  // (GLSL) a gather: the GATHER_BIAS specialization constant is declared
 } Ctx;
 
 static uint64_t bits(uint64_t w, int lo, int n) { return (w >> lo) & ((n == 64) ? ~0ull : ((1ull << n) - 1)); }
@@ -715,7 +723,10 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
     if (lod_kind == 0) snprintf(e, sizeof e, "texture(t%d, %s%s)", slot, P, ex);
     else if (lod_kind == 1) snprintf(e, sizeof e, "textureLod(t%d, %s%s, %s)", slot, P, ex, lod);
     else snprintf(e, sizeof e, "texture(t%d, %s%s, %s)", slot, P, ex, lod);
-    if (t->shadow) sprintf(out, "vec4(%s)", e);
+    if (!t->shadow && c->rt_refl && type == TEXTYPE_CUBE) sprintf(out, "rt_rf(%s, %s)", e, lod_kind == 1 ? lod : "0.0f");
+    else if (t->shadow && c->rt_shadow && type == TEXTYPE_2D_ARRAY) sprintf(out, "vec4(rt_sh(%s))", e);
+    else if (!t->shadow && c->rt_lb && type == TEXTYPE_2D && !layer && lod_kind == 0 && !off) sprintf(out, "rt_lb(t%d, %s, %s)", slot, P, e);
+    else if (t->shadow) sprintf(out, "vec4(%s)", e);
     else strcpy(out, e);
 }
 
@@ -940,13 +951,20 @@ static void glsl_gather(Ctx *c, char *out, int slot, const char *const *co, cons
         return;
     }
     if (cube && noff) noff = 0;  // (cube lookups take no offset)
+    // A coordinate halfway between two texels picks the texel past it on Maxwell, the one before it on AMD and Intel,
+    // whose sub-texel rounding differs: the shadow filters' gathers then read the neighbouring texels, dark dashes
+    // along edges that move with the camera. GATHER_BIAS (a specialization constant: 0 on NVIDIA, 1 / 2^(subTexel
+    // precision bits + 1) elsewhere, exec.c vk_gather_spec) moves the 2D coordinates by that much of a texel.
+    // (As yuzu's "subpixel offset for correct rounding at ImageGather", behaviour only, and Ryujinx's
+    // InsertCoordGatherBias (MIT), which TotK Recomp turns on the same way.)
+    c->uses_gather = true;
     char P[4][700], call[4][1000];
     int n = noff == 4 ? 4 : 1;
     for (int i = 0; i < n; i++) {
         char xy[500];
         if (cube) snprintf(xy, sizeof xy, "vec3(%s, %s, %s)", co[0], co[1], co[2]);
-        else if (noff) snprintf(xy, sizeof xy, "(vec2(%s, %s) + vec2(%s)%s / vec2(tsize%d(0).xy))", co[0], co[1], off[i], off_scale(c, slot, 2), slot);
-        else snprintf(xy, sizeof xy, "vec2(%s, %s)", co[0], co[1]);
+        else if (noff) snprintf(xy, sizeof xy, "(vec2(%s, %s) + (vec2(%s)%s + GATHER_BIAS) / vec2(tsize%d(0).xy))", co[0], co[1], off[i], off_scale(c, slot, 2), slot);
+        else snprintf(xy, sizeof xy, "(vec2(%s, %s) + GATHER_BIAS / vec2(tsize%d(0).xy))", co[0], co[1], slot);
         if (c->drs && !cube) {
             char level[300], uv[500];
             if (c->stage == STAGE_FRAGMENT)
@@ -1334,7 +1352,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
 
 #define OPM(val, mask) ((w & (uint64_t)(mask)) == (uint64_t)(val))
     if (OPM(0xe300000000000000ull, 0xfff0000000000000ull)) {  // EXIT
-        sp(&c->body, c->structured ? "    exited = true;\n" : c->branchy ? "    exit_now = true; break;\n" : "    break;\n");
+        sp(&c->body, c->structured ? "    exited = true;\n" : c->branchy ? "    pc = 0u; continue;\n" : "    break;\n");
     } else if (OPM(0xe330000000000000ull, 0xfff0000000000000ull)) {  // KIL
         c->info->uses_discard = true;
         if (getenv("SAVAGEWIND_NO_DISCARD")) {
@@ -1395,7 +1413,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int n = sz == 5 ? 2 : 1;
         char rb[16];
         const char *dyn = a == RZ ? NULL : reg(c, a, rb);
-        for (int i = 0; i < n; i++) {
+        // Both words come from the address as it was before the load. Where the first one lands in the address register
+        // itself (LDC.64 Rn, c[k][Rn + imm]), the second is read first: emitted in order, its address was the first
+        // word's value, and a Korok pinwheel's matrix got one wrong element, so the wheel tumbled (#897).
+        bool last_first = dyn && n == 2 && d == a;
+        for (int k = 0; k < n; k++) {
+            int i = last_first ? n - 1 - k : k;
             char cb[256];
             cbuf_ref(c, idx, off + 4 * i, dyn, cb);
             if (!dyn && (off + 4 * i) & 0) {}
@@ -1919,6 +1942,14 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
         sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
            (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+        if (c->glsl && maxwell_gmem_bda) {
+            // An address has no robustBufferAccess bounds: check the whole access (a sub-word one's containing word)
+            // against the memory actually mapped, before any read or write through it.
+            unsigned bytes = size < 4 ? 4 : size == 5 ? 8 : size >= 6 ? 16 : 4;
+            sp(&c->body, "      ok = ok && gmem_addr != 0ul && gmem_size >= %uu && (ga & ~3ul) <= gmem_size - %uu;\n", bytes, bytes);
+        }
+        if (c->glsl && c->stage == STAGE_COMPUTE && maxwell_gmem_snap && !store)  // (a copied constant buffer: see GLD)
+            sp(&c->body, "      ok = ok || ga - 0x%llxul < 0x%xul;\n", (unsigned long long)maxwell_gmem_size, GSNAP_CS_SPAN);
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
         int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
@@ -1944,9 +1975,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                     sp(&c->body, "      if (ok) { uint wi = uint(ga >> 2); uint sh = uint(ga & %s) * 8u; uint gm = ~(0x%xu << sh), gv = (%s & 0x%xu) << sh; "
                        "%s }\n", size < 2 ? "3ul" : "2ul", size < 2 ? 0xFFu : 0xFFFFu, R(d),
                        size < 2 ? 0xFFu : 0xFFFFu,
-                       maxwell_gmem_split ? "if (wi < GSPLIT) { atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv); } "
-                                            "else { atomicAnd(gmem2_.w[wi - GSPLIT], gm); atomicOr(gmem2_.w[wi - GSPLIT], gv); }"
-                                          : "atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv);");
+                       maxwell_gmem_bda ? "atomicAnd(GW_(wi), gm); atomicOr(GW_(wi), gv);"
+                       : maxwell_gmem_split ? "if (wi < GSPLIT) { atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv); } "
+                                              "else { atomicAnd(gmem2_.w[wi - GSPLIT], gm); atomicOr(gmem2_.w[wi - GSPLIT], gv); }"
+                                            : "atomicAnd(gmem_.w[wi], gm); atomicOr(gmem_.w[wi], gv);");
                 else
                     for (int k = 0; k < nw; k++)
                         sp(&c->body, "      if (ok) GST(uint(ga >> 2) + %du, %s);\n", k, R(d == RZ ? RZ : d + k));
@@ -2244,6 +2276,8 @@ static void glsl_rewrite(Ctx *c, Str *o, const char *src) {
             for (int i = 1; i < n; i++) num = num && id[i] >= '0' && id[i] <= '9';
             if (num && atoi(id + 1) > 255) { fail(c, "register %s out of range", id); return; }
         }
+        // (Video > Stars, #1457: the star's own disc at its middle; its edge is drawn after it, from where the pixel is)
+        if (c->stars == 2 && !strcmp(id, "point_coord")) { sp(o, "vec2(0.5f)"); continue; }
         const char *rep = id;
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
             if (!strcmp(id, map[i][0])) { rep = map[i][1]; break; }
@@ -2390,14 +2424,102 @@ static void glsl_body(Ctx *c, Str *s, const char *body, bool any_branch, bool db
         sp(s, "  bool exited = false; uint loops = 0u;\n");
         sp(s, "%s", body);
     } else if (any_branch) {
+        // EXIT is pc 0 (no instruction's address), which the loop's own condition ends on. It was a flag and two breaks
+        // (out of the switch, then the loop), and NVIDIA's compiler (MX350, 582.53) left some invocations of one
+        // shader cycling there: the fs 97c7bfb2b67abefb of shrine interiors ran to the 100000 guard, the GPU took
+        // seconds and Windows reset it (#332: device lost in shrines, Divine Beasts).
         sp(s, "  uint pc = 8u; uint ssy[16]; uint ssy_n = 0u; uint pbk[16]; uint pbk_n = 0u; uint pcnt[16]; uint pcnt_n = 0u;\n");
-        sp(s, "  bool exit_now = false;\n");
-        sp(s, "  for (uint guard = 0u; guard < 100000u; guard++) {\n  switch (pc) {\n");
+        sp(s, "  for (uint guard = 0u; guard < 100000u && pc != 0u; guard++) {\n  switch (pc) {\n");
         sp(s, "%s", body);
-        sp(s, "    exit_now = true; break;\n  default: exit_now = true; break;\n  }\n  if (exit_now) break;\n  }\n");
+        sp(s, "    pc = 0u; continue;\n  default: pc = 0u; continue;\n  }\n  }\n");
     } else {
         sp(s, "  do {\n%s  } while (false);\n", body);
     }
+}
+
+// Video > Wet grass fix. The game adds three full-screen lighting passes only while things are wet. In rain with the
+// sun out (its BlueskyRain weather) their sun reflection blows grass and roofs out to white: about 9% of the ground in
+// an open field at noon on 1.9.0. That white is what all three colour channels share, so most of it above 0.5 is taken
+// off (glsl_finish) and the grass keeps its colour and a soft sheen. The passes are found by an FNV-1a hash of their
+// SPH and first code (0x200 bytes from the blob's 0x30), the game's own bytes, so no GPU, driver or translator change
+// moves the match; a game version whose passes differ doesn't match and keeps the game's look.
+// Ray traced sun shadows (shader.h maxwell_rt_shadow). The game works out the sun's shadow in three full-screen passes
+// at half the scene's size, each a material class, which look the cascades up (5 or 6 compared lookups each) and write
+// the result with the rest of what they compute (fades, the clouds' shadow) to the light buffer. Found like the wet
+// lighting passes, by their first bytes (1.9.0); their compared lookups of a 2D array then go through rt_sh.
+int maxwell_rt_shadow;
+bool maxwell_rt_shadow_pass(const uint8_t *blob, size_t max_size, int stage) {
+    if (!maxwell_rt_shadow || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    return h == 0x8c42c9bc921ed716ull || h == 0x6e5c0c0e4e68df7dull || h == 0x2a77d31aaea378c2ull;
+}
+
+// Ray traced reflections (shader.h maxwell_rt_refl). Three of the game's nine light composition passes (one a material
+// class; a8fb... is the water's) take their specular reflection from the environment cube, at a level of detail that
+// follows the surface's roughness. Found by their first bytes (1.9.0); their cube lookups go through rt_rf.
+int maxwell_rt_refl;
+char maxwell_rt_refl_max[16] = "0.95f";
+bool maxwell_rt_refl_pass(const uint8_t *blob, size_t max_size, int stage) {
+    if (!maxwell_rt_refl || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    // (and the three the game draws in their place while things are wet: maxwell_wet_lighting's)
+    return h == 0xf607b5ab4c2f0720ull || h == 0x83398146712c7a25ull || h == 0xa8fbe9863c41ff3bull ||
+           h == 0x970f06ddc0d6fa0aull || h == 0xb19a04739cefe2b2ull || h == 0xdae9df4164496f40ull;
+}
+
+bool maxwell_rt_gi;
+static bool rt_comp_hash(const uint8_t *blob) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    // (the nine, and the three drawn in the place of three of them while things are wet)
+    return h == 0xf607b5ab4c2f0720ull || h == 0x83398146712c7a25ull || h == 0xa8fbe9863c41ff3bull || h == 0xec9c39a52f0aac1eull ||
+           h == 0x885045460b17b7fbull || h == 0x966dae9aeabc743aull || h == 0x513a7bc28dd8faf8ull || h == 0xe107910420e44c9full ||
+           h == 0x93be9efe796c375bull || h == 0x970f06ddc0d6fa0aull || h == 0xb19a04739cefe2b2ull || h == 0xdae9df4164496f40ull;
+}
+bool maxwell_rt_gi_pass(const uint8_t *blob, size_t max_size, int stage) {
+    return maxwell_rt_gi && stage == STAGE_FRAGMENT && max_size >= 0x230 && rt_comp_hash(blob);
+}
+
+int maxwell_rt_lb;
+bool maxwell_rt_comp_pass(const uint8_t *blob, size_t max_size, int stage) {
+    if (!maxwell_rt_lb || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+    return rt_comp_hash(blob);
+}
+
+float maxwell_rt_radd;
+bool maxwell_rt_refl_full;
+int maxwell_rt_radd_pass(const uint8_t *blob, size_t max_size, int stage) {
+    if (maxwell_rt_radd <= 0 || stage != STAGE_FRAGMENT || max_size < 0x230) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    if (h == 0xec9c39a52f0aac1eull) return 2;
+    return h == 0x885045460b17b7fbull || h == 0x966dae9aeabc743aull || h == 0x513a7bc28dd8faf8ull || h == 0x93be9efe796c375bull;
+}
+
+bool maxwell_wet_fix;
+bool maxwell_wet_lighting(const uint8_t *blob, size_t max_size, int stage) {
+    if (!maxwell_wet_fix || stage != STAGE_FRAGMENT || max_size < 0x230) return false;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    return h == 0x970f06ddc0d6fa0aull || h == 0xb19a04739cefe2b2ull || h == 0xdae9df4164496f40ull;
+}
+
+// Video > Stars (settings.h stars). The game draws the night sky's stars as 2048 alpha-blended points, sized in
+// the console's pixels by their vertex shader and shaded by their fragment shader as a disc mixed with the fog,
+// their brightness in its alpha. At a PC's resolution each star covers few pixels of a much larger image, and the
+// half-size sky composite after them dims them further: the stars barely showed. Brighter levels scale the
+// fragment's alpha and colour (maxwell_star_gain) and the point's size (maxwell_star_size). The two shaders are
+// found like the wet lighting passes, by an FNV-1a hash of their SPH and first code (1.9.0); 1 and 1: the game's.
+float maxwell_star_gain = 1.0f, maxwell_star_size = 1.0f;
+int maxwell_stars(const uint8_t *blob, size_t max_size, int stage) {
+    if ((maxwell_star_gain == 1.0f && maxwell_star_size == 1.0f) || max_size < 0x230) return 0;
+    if (stage != STAGE_VERTEX && stage != STAGE_FRAGMENT) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0x30; i < 0x230; i++) h = (h ^ blob[i]) * 0x100000001B3ull;
+    if (stage == STAGE_VERTEX) return h == 0xa541cb79afa7278aull && maxwell_star_size != 1.0f ? 1 : 0;
+    return h == 0xddc71bd9a889c4d7ull && maxwell_star_gain != 1.0f ? 2 : 0;
 }
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
@@ -2409,6 +2531,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
     // motion vectors (key->mvec, key->mvec_rt): see shader.h
     bool mvec = stage == STAGE_VERTEX && key && key->mvec && !dbg;
+    bool rt_cap = stage == STAGE_VERTEX && key && key->rt_cap && !dbg;
     int mvec_rt = stage == STAGE_FRAGMENT && key && !dbg ? (key->mvec_rt & 0x3F) - 1 : -1;
     bool mvec_mask = mvec_rt >= 0 && (key->mvec_rt & 0x80);  // (the reactive mask: no vector, no mv_cur / mv_prev)
     bool mvec_still = mvec_rt >= 0 && !mvec_mask && (key->mvec_rt & 0x40);  // (zero: no mv_cur / mv_prev either)
@@ -2444,18 +2567,48 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (info->uses_gmem) {
         // The heap in one storage buffer, or (maxwell_gmem_split: the device's maxStorageBufferRange is below the heap,
         // Mali-G610's 2 GB against 3 GB) in two, split at GMEM_SPLIT. GLD / GST read and write a word of it.
-        bool split = maxwell_gmem_split;
-        sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem { uint w[]; } gmem_;\n", set, GMEM_BUFFER_INDEX,
-           c->uses_gmem_store ? "" : "readonly ");
+        bool split = maxwell_gmem_split && !maxwell_gmem_bda;
+        // (maxwell_gmem_bda) The heap by address: GMemInfo holds it and its mapped size, and emit_insn checks every
+        // access. Each word's address is made in 64 bits (GW_). As a 32-bit index into one array from the heap's start,
+        // a 6 GB heap (game_memory_mb) put words past 2-4 GB elsewhere on NVIDIA: particles read and wrote the wrong
+        // memory, and the horse's gallop wind drew as long lines.
+        if (maxwell_gmem_bda)
+            sp(&s, "#extension GL_EXT_buffer_reference : require\n"
+                   "layout(buffer_reference, std430, buffer_reference_align = 4) %sbuffer GMem { uint v; };\n"
+                   "layout(std140, set = %d, binding = %d) uniform GMemInfo { uint64_t gmem_addr; uint64_t gmem_size; };\n"
+                   "#define GW_(i) GMem(gmem_addr + (uint64_t(i) << 2)).v\n", c->uses_gmem_store ? "" : "readonly ", set,
+               GMEM_BUFFER_INDEX);
+        else
+            sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem { uint w[]; } gmem_;\n", set, GMEM_BUFFER_INDEX,
+               c->uses_gmem_store ? "" : "readonly ");
         if (split)
             sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem2 { uint w[]; } gmem2_;\n", set, GMEM2_BUFFER_INDEX,
                c->uses_gmem_store ? "" : "readonly ");
         if (split) sp(&s, "#define GSPLIT 0x%xu\n#define GLD0(i) ((i) < GSPLIT ? gmem_.w[(i)] : gmem2_.w[(i) - GSPLIT])\n", (unsigned)(GMEM_SPLIT >> 2));
+        else if (maxwell_gmem_bda) sp(&s, "#define GLD0(i) GW_(i)\n");
         else sp(&s, "#define GLD0(i) gmem_.w[(i)]\n");
-        if (c->uses_gmem_store || !maxwell_gmem_snap) {
+        if (stage == STAGE_COMPUTE && maxwell_gmem_snap) {
+            // A compute shader reads its constant buffers through global memory, by the addresses the driver's block
+            // gives it (cb0). Those are copied at translation into the buffer here (exec.c gsnap_cs_prepare), and
+            // the block gives addresses past the heap's window for them: such a read comes from the copies (and
+            // never past them), the rest and every store in place.
+            sp(&s, "layout(std430, set = %d, binding = %d) readonly buffer GSnap { uint w[]; } gsnap_;\n", set, GSNAP_BUFFER_INDEX);
+            sp(&s, "uint GLD(uint i) {\n"
+                   "  if (i < 0x%xu) return GLD0(i);\n"
+                   "  return gsnap_.w[min(i - 0x%xu, uint(gsnap_.w.length()) - 1u)];\n}\n",
+               (unsigned)(maxwell_gmem_size >> 2), (unsigned)(maxwell_gmem_size >> 2));
+            if (split)
+                sp(&s, "#define GST(i, v) { uint gi_ = (i); if (gi_ < GSPLIT) gmem_.w[gi_] = (v); else gmem2_.w[gi_ - GSPLIT] = (v); }\n");
+            else if (maxwell_gmem_bda)
+                sp(&s, "#define GST(i, v) { GW_(i) = (v); }\n");
+            else
+                sp(&s, "#define GST(i, v) { gmem_.w[(i)] = (v); }\n");
+        } else if (c->uses_gmem_store || !maxwell_gmem_snap) {
             sp(&s, "#define GLD(i) GLD0(i)\n");
             if (split)
                 sp(&s, "#define GST(i, v) { uint gi_ = (i); if (gi_ < GSPLIT) gmem_.w[gi_] = (v); else gmem2_.w[gi_ - GSPLIT] = (v); }\n");
+            else if (maxwell_gmem_bda)
+                sp(&s, "#define GST(i, v) { GW_(i) = (v); }\n");
             else
                 sp(&s, "#define GST(i, v) { gmem_.w[(i)] = (v); }\n");
         } else {
@@ -2479,6 +2632,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 19) uniform Tint { vec4 ltint[2]; };\n", set);
         info->uses_tint = true;
     }
+    if (c->uses_gather) sp(&s, "layout(constant_id = %d) const float GATHER_BIAS = 0.0f;\n", GATHER_BIAS_ID);  // (glsl_gather)
     for (int i = 0; i < info->ntex; i++) {
         ShaderTexture *t = &info->tex[i];
         if (t->is_image) { glsl_image_decl(&s, set, i, t); continue; }
@@ -2508,6 +2662,60 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (((c->tex_levels_query >> i) & 1) && t->type == TEXTYPE_2D_MS) sp(&s, "int tlevels%d() { return 1; }\n", i);
         else if ((c->tex_levels_query >> i) & 1) sp(&s, "int tlevels%d() { return textureQueryLevels(t%d); }\n", i, i);
     }
+    if (c->rt_radd && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_radd;\n", set, RT_RADD_BINDING);
+    if (c->rt_gi && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_gi;\n", set, RT_GI_BINDING);
+    if (c->rt_radd == 2 && !dbg) sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_refl;\n", set, RT_REFL_BINDING);
+    if (c->rt_refl && !dbg)
+        // (sharp lookups take the traced colour whole, blurred ones the cube's: a ray is one direction, and a rough
+        //  surface's reflection is many)
+        sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_refl;\n"
+               "vec4 rt_rf(vec4 g, float lod) {\n"
+               // (the traced colour premultiplied by its trust, through a small tent: the water's normals change from
+               //  a pixel to the next and so do the rays; and never the whole of the lookup: the game's own soft
+               //  reflection of the sky and the land stays under it)
+               "  vec2 px_ = 1.0f / vec2(textureSize(rt_refl, 0)), u_ = gl_FragCoord.xy * %s * px_;\n"
+               "  vec4 m = 0.25f * (texture(rt_refl, u_ + vec2(-0.75f, -0.75f) * px_) + texture(rt_refl, u_ + vec2(0.75f, -0.75f) * px_) +\n"
+               "                    texture(rt_refl, u_ + vec2(-0.75f, 0.75f) * px_) + texture(rt_refl, u_ + vec2(0.75f, 0.75f) * px_));\n"
+               "  m.rgb /= max(m.a, 1e-4f);\n"
+               "  m.a *= %s;\n"
+               "  if (%d != 0) return vec4(m.a > 0.01f ? m.rgb : vec3(1.0f, 0.0f, 1.0f), g.a);\n"  // (3, testing: the traced colour alone, magenta where there is none)
+               "  return vec4(mix(g.rgb, m.rgb, m.a * %s), g.a);\n}\n",
+           set, RT_REFL_BINDING, maxwell_rt_refl_full ? "1.0f" : "0.5f", maxwell_rt_refl_max, maxwell_rt_refl == 3,
+           // (2, testing: whatever the level of detail; 3: the level of detail itself in red, the traced share in green)
+           maxwell_rt_refl == 2 ? "1.0f" : "clamp(2.0f - lod, 0.0f, 1.0f)");
+    if (c->rt_lb && !dbg)
+        sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"
+               "vec4 rt_lb(sampler2D t, vec2 uv, vec4 g) {\n"
+               "  ivec2 ts = textureSize(t, 0);\n"
+               "  if (ts != textureSize(rt_mask, 0)) return g;\n"
+               // (in the half-size texture's texels, from its first texel's centre; the game's own lookup must be
+               //  one of the four around: a lookup of something else, or the other way up, stays as it is)
+               "  vec2 q = gl_FragCoord.xy * 0.5f - 0.5f;\n"
+               "  if (any(greaterThan(abs(uv * vec2(ts) - 0.5f - q), vec2(1.6f)))) return g;\n"
+               "  ivec2 b = ivec2(floor(q)), mx = ts - 1;\n"
+               "  vec2 f = q - vec2(b);\n"
+               "  ivec2 p00 = clamp(b, ivec2(0), mx), p10 = clamp(b + ivec2(1, 0), ivec2(0), mx);\n"
+               "  ivec2 p01 = clamp(b + ivec2(0, 1), ivec2(0), mx), p11 = clamp(b + ivec2(1, 1), ivec2(0), mx);\n"
+               "  vec2 m0 = texelFetch(rt_mask, p00, 0).ga, m1 = texelFetch(rt_mask, p10, 0).ga;\n"
+               "  vec2 m2 = texelFetch(rt_mask, p01, 0).ga, m3 = texelFetch(rt_mask, p11, 0).ga;\n"
+               "  if (min(min(m0.x, m1.x), min(m2.x, m3.x)) < 0.5f) return g;\n"
+               "  float lo = min(min(m0.y, m1.y), min(m2.y, m3.y)), hi = max(max(m0.y, m1.y), max(m2.y, m3.y));\n"
+               "  if (hi - lo > 0.02f * lo + 0.02f) return g;\n"
+               "  return mix(mix(texelFetch(t, p00, 0), texelFetch(t, p10, 0), f.x),\n"
+               "             mix(texelFetch(t, p01, 0), texelFetch(t, p11, 0), f.x), f.y);\n}\n",
+           set, RT_MASK_BINDING);
+    if (c->rt_shadow && !dbg)
+        sp(&s, "layout(set = %d, binding = %d) uniform sampler2D rt_mask;\n"
+               // (the mask through a 3x3 tent, four bilinear taps: .r the rays that reached the sun, .b those of them
+               //  that crossed an alpha-tested mesh, for which the cascades' answer g stands)
+               "float rt_sh(float g) {\n"
+               "  vec2 px_ = 1.0f / vec2(textureSize(rt_mask, 0)), c_ = gl_FragCoord.xy;\n"
+               "  vec4 m = 0.25f * (texture(rt_mask, (c_ + vec2(-0.5f, -0.5f)) * px_) + texture(rt_mask, (c_ + vec2(0.5f, -0.5f)) * px_) +\n"
+               "                    texture(rt_mask, (c_ + vec2(-0.5f, 0.5f)) * px_) + texture(rt_mask, (c_ + vec2(0.5f, 0.5f)) * px_));\n"
+               "  if (m.g < 0.5f) return g;\n"
+               "  float l = m.r - m.b * (1.0f - g);\n"
+               "  return %s;\n}\n",
+           set, RT_MASK_BINDING, maxwell_rt_shadow == 1 ? "l" : "min(g, l)");
     if (stage == STAGE_VERTEX) {
         for (int i = 0; i < 32; i++) {
             if (!(c->in_attr_mask & (1u << i))) continue;
@@ -2520,10 +2728,19 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "invariant gl_Position;\nprecise gl_Position;\n");
         for (int i = 0; i < 32; i++)
             if (c->out_attr_mask & (1u << i)) sp(&s, "layout(location = %d) out vec4 v%d;\n", i, i);
+        // Ray tracing capture (vulkan/raytrace.c): each vertex's position by its index; rc_m: a 3x4, row-major, and a
+        // translation, which take the game's clip position to the frame's ray tracing space (no division: under a
+        // perspective the 3x4 ignores clip z and scales by clip w, the view depth; z / w far away has no digits left
+        // to give it back). An instanced draw's instances follow each other, rc_stride vertices apart. Its push
+        // constants follow the motion program's.
+        if (rt_cap) sp(&s, "layout(std430, set = 0, binding = 62) writeonly buffer RtCap { vec4 rc_pos[]; };\n");
+        if (rt_cap && !mvec)
+            sp(&s, "layout(push_constant, std430) uniform MvPush { uint mflag; uint pb[14]; uint pbn[14]; float rc_m[16]; int rc_off; int rc_stride; int rc_inst0; };\n");
         if (mvec) {  // the history: the previous frame's copies of the game's constant buffers (mvec.c), at pb[cb - 3]
             sp(&s, "layout(std430, set = 0, binding = 63) readonly buffer MvHist { uvec4 ph[]; };\n");
             // (std430: uint arrays 4 bytes apart, as mvec.c packs them; a push constant block is std140 by default)
-            sp(&s, "layout(push_constant, std430) uniform MvPush { uint pb[14]; uint pbn[14]; };\n");
+            sp(&s, "layout(push_constant, std430) uniform MvPush { uint mflag; uint pb[14]; uint pbn[14];%s };\n",
+               rt_cap ? " float rc_m[16]; int rc_off; int rc_stride; int rc_inst0;" : "");
             sp(&s, "#define pcbr(n, off) ph[pb[n] + min((off) >> 4, pbn[n] - 1u)][((off) >> 2) & 3u]\n");
             sp(&s, "layout(location = 30) out vec4 mv_cur;\nlayout(location = 31) out vec4 mv_prev;\n");
         }
@@ -2561,7 +2778,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         }
     }
     if (mvec) {  // the previous frame's position first, in a block of its own (its registers start at 0 as well)
-        sp(&s, "  vec4 ppos = vec4(0, 0, 0, 1); vec4 pvd = vec4(0); float pps = 0.0f;\n  {\n");
+        // (only when the draw moved, mflag: whether it did is known after the draw is translated, vulkan/mvec.c, so one
+        // program serves both, and a still draw's vertices are not shaded twice)
+        sp(&s, "  vec4 ppos = vec4(0, 0, 0, 1); vec4 pvd = vec4(0); float pps = 0.0f;\n  if (mflag != 0u) {\n");
         glsl_body(c, &s, pbody.buf ? pbody.buf : "", any_branch, false);
         sp(&s, "  }\n");
     }
@@ -2569,12 +2788,27 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     glsl_body(c, &s, body.buf ? body.buf : "", any_branch, dbg);
     free(body.buf);
     if (stage == STAGE_VERTEX) {
+        if (rt_cap)
+            sp(&s, "  { vec4 c_ = gl_Position;\n"
+                   "    vec3 q_ = vec3(dot(vec4(rc_m[0], rc_m[1], rc_m[2], rc_m[3]), c_), dot(vec4(rc_m[4], rc_m[5], rc_m[6], rc_m[7]), c_),\n"
+                   "                   dot(vec4(rc_m[8], rc_m[9], rc_m[10], rc_m[11]), c_)) + vec3(rc_m[12], rc_m[13], rc_m[14]);\n"
+                   // (never a NaN: a refit may not turn a triangle off or on)
+                   "    if (any(isnan(q_)) || any(isinf(q_))) q_ = vec3(0.0f);\n"
+                   "    rc_pos[min(uint(rc_off + gl_VertexIndex + (gl_InstanceIndex - rc_inst0) * rc_stride), uint(rc_pos.length() - 1))] = vec4(q_, 1.0f); }\n");
         if (key && key->flip_y) sp(&s, "  gl_Position.y = -gl_Position.y;\n");
         if (key && key->depth_minus_one) sp(&s, "  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5f;\n");
+        // A point size of 0 or less: NVN, as OpenGL, draws the smallest point (1 pixel); Vulkan leaves it undefined,
+        // and NVIDIA draws nothing. The night sky's stars (maxwell_stars) set their size as min(theirs, a limit) and
+        // got 0: none of their 2048 points was drawn (the missing stars of #589).
+        if (info->writes_point_size && !dbg) {
+            // (Video > Stars) Two pixels more than the star, for the soft edge its fragment shader draws (#1457)
+            if (c->stars == 1) sp(&s, "  gl_PointSize = gl_PointSize * %.4ff + 2.0f;\n", maxwell_star_size);
+            sp(&s, "  gl_PointSize = max(gl_PointSize, 1.0f);\n");
+        }
         if (mvec) {
             if (key->flip_y) sp(&s, "  ppos.y = -ppos.y;\n");
             if (key->depth_minus_one) sp(&s, "  ppos.z = (ppos.z + ppos.w) * 0.5f;\n");
-            sp(&s, "  mv_cur = gl_Position; mv_prev = ppos;\n");
+            sp(&s, "  mv_cur = gl_Position; mv_prev = mflag != 0u ? ppos : vec4(0.0f);\n");
         }
     } else if (stage == STAGE_FRAGMENT) {
         int r = 0;
@@ -2606,6 +2840,26 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         if (tint)
             sp(&s, "  if (ltint[0].w > 0.0f) { vec3 g = c0.rgb; float l = dot(g, vec3(0.299f, 0.587f, 0.114f));\n"
                    "    c0.rgb = mix(g, ltint[0].rgb * pow(l, ltint[1].w) + ltint[1].rgb * l, ltint[0].w); }\n");
+        // (Video > Stars: maxwell_stars) The game shades each star as a disc, 1 - r^2 over its point. Brighter, that
+        // disc became a flat one with a hard edge only 2 or 3 pixels across: each pixel was in or out by where the star
+        // fell, so the stars flickered as the sky turned, and much more with TAA's jitter (#1457). The game's shading
+        // now runs at the disc's middle (point_coord: glsl_rewrite) and the edge is the pixel's share of the disc, by
+        // its distance from the star's exact middle: the same light wherever the star falls.
+        if (c->stars == 2 && !dbg)
+            sp(&s, "  { float sz_ = 1.0f / max(abs(dFdx(gl_PointCoord.x)), 1e-4f);\n"
+                   "    float rad_ = max((sz_ - 2.0f) * 0.45f, 0.5f), d_ = length(gl_PointCoord - 0.5f) * sz_;\n"
+                   "    c0.a = min(c0.a * %.4ff, 1.0f) * clamp(rad_ + 0.5f - d_, 0.0f, 1.0f); c0.rgb *= %.4ff; }\n",
+               maxwell_star_gain, maxwell_star_gain);
+        if (c->rt_gi && !dbg && (c->omap_target & 0x7) == 0x7)  // (Ray-traced indirect light: maxwell_rt_gi)
+            sp(&s, "  c0.rgb += texture(rt_gi, gl_FragCoord.xy / vec2(textureSize(rt_gi, 0) * 2)).rgb;\n");
+        if (c->rt_radd && !dbg && (c->omap_target & 0x7) == 0x7)
+            // (2, the characters' class: by the specular mask, rt_radd's .a, in place of the gloss)
+            sp(&s, c->rt_radd == 2 ? "  { vec2 u_ = gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * %d);\n"
+                                     "    c0.rgb += %.3ff * texture(rt_refl, u_).rgb * texture(rt_radd, u_).a; }\n"
+                                   : "  { vec2 u_ = gl_FragCoord.xy / vec2(textureSize(rt_radd, 0) * %d); c0.rgb += %.3ff * texture(rt_radd, u_).rgb; }\n",
+               maxwell_rt_refl_full ? 1 : 2, maxwell_rt_radd);
+        if (c->wet && !dbg)  // (Video > Wet grass fix: maxwell_wet_lighting)
+            sp(&s, "  c0.rgb -= 0.9f * max(min(c0.r, min(c0.g, c0.b)) - 0.5f, 0.0f);\n");
         if (c->omap_depth) {
             if (c->reg_used[r + 1]) sp(&s, "  gl_FragDepth = as_f(r%d);\n", r + 1);
             else sp(&s, "  gl_FragDepth = gl_FragCoord.z;\n");
@@ -2616,13 +2870,15 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         } else if (mvec_still) {
             sp(&s, "  mv_out = vec4(0.0f);\n");
         } else if (mvec_rt >= 0) {  // NDC from the previous frame's position to this one's (both after the y flip)
-            sp(&s, "  mv_out = vec4(mv_cur.xy / mv_cur.w - mv_prev.xy / mv_prev.w, 0.0f, 1.0f);\n");
+            // (mv_prev all zero: a draw that stood still or has no match, mflag 0: zero, the camera's motion, mvec_fill)
+            sp(&s, "  mv_out = mv_prev.w == 0.0f ? vec4(0.0f) : vec4(mv_cur.xy / mv_cur.w - mv_prev.xy / mv_prev.w, 0.0f, 1.0f);\n");
         }
     }
     sp(&s, "}\n");
     info->msl = glsl_with_prelude(s.buf);
     free(s.buf);
     info->mvec = mvec || (mvec_rt >= 0 && !mvec_mask && !mvec_still);
+    info->rt_cap = rt_cap;
     info->mvec_mask = mvec_mask;
     info->mvec_still = mvec_still;
     info->attr_mask = c->in_attr_mask;
@@ -2670,10 +2926,11 @@ const char *maxwell_translator_id(void) { return TRANSLATOR_ID; }
 // the variant it was made under; one of a global memory shader made under another is translated again
 // (shaders.c xlate_load), the rest are kept: a change of these switches (a device, a driver, a new default in exec.c)
 // no longer throws every cache away, as it did when they were part of the translator's id.
-bool maxwell_gmem_split, maxwell_gmem_snap;
+bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
 const char *maxwell_translation_variant(void) {
     static __thread char v[64];  // (per thread: the precompile's workers ask for it at once)
-    snprintf(v, sizeof v, "%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
+    snprintf(v, sizeof v, "%s%s%s %llx+%llx", maxwell_gmem_split ? "s" : "-", maxwell_gmem_snap ? "n" : "-",
+             maxwell_gmem_bda ? "a" : "",  // (by address: Turnip; nothing added otherwise, so other caches stay valid)
              (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
     return v;
 }
@@ -3139,7 +3396,7 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
         if (g == 0) { s->i = (uint32_t)next; continue; }
         const InsnWrites *wr = &c->writes[i];
         if (!wr->emitted) return false;  // (dead code by the structured flow, yet reached: not followed)
-        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word as emitted
+        if ((w & 0xfff8000000000000ull) == 0xef90000000000000ull) {  // LDC: the reads, word by word
             int idx = (int)bits(w, 36, 5), a = (int)bits(w, 8, 8), d = (int)bits(w, 0, 8);
             uint32_t off = (uint32_t)bits(w, 20, 16);
             int words = bits(w, 48, 3) == 5 ? 2 : 1;
@@ -3149,8 +3406,9 @@ static bool walk_path(Ctx *c, WalkSet *ws, Walk *s, const uint64_t *code, size_t
                     if (!wk(s, a) || vec >= 4096) *whole |= 1u << idx;  // (past 64 KB: the clamp reads the last vec4)
                     else if (vec + 1 > reach[idx]) reach[idx] = vec + 1;
                 }
-                if (d + k < RZ) wset(s, d + k, false, 0);  // (before the next word's address: as emitted)
             }
+            for (int k = 0; k < words; k++)  // (after both reads: the second word's address is the first's, as emitted)
+                if (d + k < RZ) wset(s, d + k, false, 0);
         }
         int d = (int)bits(w, 0, 8);
         uint32_t v = 0;
@@ -3222,6 +3480,13 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     // compute programs have neither the 0x30-byte NVN header nor an SPH: code starts at the blob
     if (stage == STAGE_COMPUTE) code = blob;
     c->code = code;
+    c->wet = maxwell_wet_lighting(blob, max_size, stage);
+    c->rt_shadow = maxwell_rt_shadow_pass(blob, max_size, stage);
+    c->rt_lb = maxwell_rt_comp_pass(blob, max_size, stage);
+    c->rt_refl = maxwell_rt_refl_pass(blob, max_size, stage);
+    c->rt_radd = maxwell_rt_radd_pass(blob, max_size, stage);
+    c->rt_gi = maxwell_rt_gi_pass(blob, max_size, stage);
+    c->stars = maxwell_stars(blob, max_size, stage);
     if (stage == STAGE_FRAGMENT) {
         c->omap_target = *(const uint32_t *)(sph + 0x48);
         c->omap_depth = (*(const uint32_t *)(sph + 0x4C) >> 1) & 1;
@@ -3399,10 +3664,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     if (dbg) sp(&s, maxwell_dbg_pc == 0xffffffffu ? "  float dbgv = 1.0f;\n" : "  float dbgv = -1.0f;\n");
     if (any_branch) {
         sp(&s, "  uint pc = 8u; uint ssy[16]; uint ssy_n = 0; uint pbk[16]; uint pbk_n = 0; uint pcnt[16]; uint pcnt_n = 0;\n");
-        sp(&s, "  bool exit_now = false;\n");
-        sp(&s, "  for (uint guard = 0; guard < 100000u; guard++) {\n  switch (pc) {\n");
+        sp(&s, "  for (uint guard = 0; guard < 100000u && pc != 0u; guard++) {\n  switch (pc) {\n");  // (EXIT: pc 0, as GLSL)
         sp(&s, "%s", c->body.buf ? c->body.buf : "");
-        sp(&s, "    exit_now = true; break;\n  default: exit_now = true; break;\n  }\n  if (exit_now) break;\n  }\n");
+        sp(&s, "    pc = 0u; continue;\n  default: pc = 0u; continue;\n  }\n  }\n");
     } else {
         sp(&s, "  do {\n%s  } while (false);\n", c->body.buf ? c->body.buf : "");
     }

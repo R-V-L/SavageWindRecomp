@@ -70,6 +70,9 @@ typedef struct {
     bool (*gpu_ns)(uint32_t slot, uint64_t *ns);
 } FgBackend;
 extern const FgBackend g_fg_backend;  // the build's
+// FSR 3 backend entry points (the desktop build, framegen.cpp)
+bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame *f);
+void fg_destroy(void);
 
 #ifdef __cplusplus
 }

@@ -47,6 +47,10 @@ static inline int rt_data_stat(const char *path, struct stat *st) {
     char host[1024];
     return rt_data_path(path, host, sizeof host) ? stat(host, st) : -1;
 }
+const char *rt_start_dir(void);   // the working directory at startup, before rt_paths_init moved into the data root
+// Where the data root will be, before rt_paths_init (which also makes the folder and moves into it): for what has to be
+// read at the very start (runtime/launch_flags_boot.c). Same choice, nothing created.
+bool rt_peek_data_root(char *out, size_t n);
 bool rt_dev_mode(void);           // dev / portable mode (rule 2 above): e.g. a source checkout
 
 // A shipped file: `name` next to the executable or in Contents/Resources, else `dev_rel` in the source tree (the

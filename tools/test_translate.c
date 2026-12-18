@@ -12,7 +12,7 @@
 // half-precision `(op & mask) == value` tests, read from the source file): the unmasked bits are random, with
 // register / predicate / cbuf / texture / attribute / branch fields biased towards meaningful values.
 //
-// usage: test_translate <translate.c> <count> <seed> [msl|glsl|both] [dump_dir]
+// usage: test_translate <translate.c> <count> <seed> [msl|glsl|glsl-bda|both] [dump_dir]
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -426,15 +426,47 @@ static bool drs_tests(void) {
     return ok;
 }
 
+// A 64-bit constant load reads both words at the address from before it (#897): where its first destination is the
+// address register, the second word has to be read before that register is written.
+static bool ldc64_case(int addr, int dst, bool second_first) {
+    static uint8_t prog[0x80 + 16 * 8];
+    memset(prog, 0, sizeof prog);
+    uint64_t *code = (uint64_t *)(prog + 0x80);
+    code[0] = code[4] = code[8] = 0x001f8000fc0007e0ull;  // scheduling words
+    code[1] = mov(addr, 21);  // (an address the translator doesn't know)
+    code[2] = 0xef90000000000000ull | 3ull << 36 | 5ull << 48 | 0x10ull << 20 | (uint64_t)addr << 8 | 7ull << 16 | (uint64_t)dst;
+    code[3] = mov(2, dst);  // (the reads kept)
+    code[5] = mov(3, dst + 1);
+    code[6] = 0xe30000000007000full;  // EXIT
+    code[7] = 0xe2400fffff87000full;  // BRA self
+    ShaderKey key;
+    memset(&key, 0, sizeof key);
+    key.glsl = 1;
+    ShaderInfo *si = maxwell_translate(prog, sizeof prog, STAGE_VERTEX, &key);
+    const char *w0 = si->msl ? strstr(si->msl, ") + 16u)") : NULL, *w1 = si->msl ? strstr(si->msl, ") + 20u)") : NULL;
+    bool ok = w0 && w1 && (w1 < w0) == second_first;
+    if (!ok) printf("ldc.64 R%d, c[3][R%d]: FAILED (%s)\n", dst, addr, !si->msl ? si->error : !w0 || !w1 ? "a word is not read" : "the words' order");
+    maxwell_free(si);
+    return ok;
+}
+
+static bool ldc64_tests(void) {
+    bool ok = ldc64_case(8, 8, true);  // the address register is the first destination
+    ok &= ldc64_case(9, 8, false);     // the second
+    ok &= ldc64_case(10, 8, false);    // neither
+    printf("ldc.64 address: %s\n", ok ? "3 checks passed" : "FAILED");
+    return ok;
+}
 
 int main(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "usage: %s <translate.c> <count> <seed> [msl|glsl|both] [dump_dir]\n", argv[0]); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: %s <translate.c> <count> <seed> [msl|glsl|glsl-bda|both] [dump_dir]\n", argv[0]); return 2; }
     load_patterns(argv[1]);
     long count = atol(argv[2]);
     rng_state = g_seed = strtoull(argv[3], NULL, 0);
     const char *mode = argc > 4 ? argv[4] : "both";
     const char *dir = argc > 5 ? argv[5] : NULL;
-    bool do_msl = strcmp(mode, "glsl") != 0, do_glsl = strcmp(mode, "msl") != 0;
+    bool do_msl = strcmp(mode, "glsl") != 0 && strcmp(mode, "glsl-bda") != 0, do_glsl = strcmp(mode, "msl") != 0;
+    maxwell_gmem_bda = !strcmp(mode, "glsl-bda");  // (global memory by address: Turnip)
     maxwell_gmem_base = 0x80000000ull;
     maxwell_gmem_size = 0x10000000ull;
 #ifdef GLSL_REF
@@ -462,6 +494,7 @@ int main(int argc, char **argv) {
     bool reach_ok = reach_tests();
     reach_ok &= surface_tests();
     reach_ok &= drs_tests();
+    reach_ok &= ldc64_tests();
     static uint8_t prog[0x80 + 64 * 32 + 128];
     long msl_ok = 0, msl_fail = 0, msl_diff = 0, gl_ok = 0, gl_tfail = 0, gl_tfail_only = 0, gl_cfail = 0, gl_vfail = 0;
     long by_stage[3] = {0};

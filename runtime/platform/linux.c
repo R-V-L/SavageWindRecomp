@@ -48,6 +48,12 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
 
 void plat_commit(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
 
+bool plat_committed_range(uint64_t addr, uint64_t end, uint64_t *a, uint64_t *e) {  // (the whole window is backed)
+    if (addr >= end) return false;
+    *a = addr, *e = end;
+    return true;
+}
+
 void plat_decommit(uint64_t addr, uint64_t size) {
     uint64_t a = (addr + 0xFFF) & ~0xFFFull, e = (addr + size) & ~0xFFFull;  // (whole pages inside the range only)
     if (e > a) madvise((void *)(uintptr_t)a, e - a, MADV_DONTNEED);  // (private anonymous memory: freed, reads as zero)
@@ -136,14 +142,48 @@ uint64_t plat_thread_cpu_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
-// ---- process
-// Started from a desktop (the AppImage) there is no terminal: stdout / stderr go to savagewind.log in the data folder
-// (runtime/paths.h; rt_paths_init runs later, so the same rule is applied here). Processes started by this one (the
-// start screen re-executing itself for the game) append to the same log.
-static char g_log_path[1024];
+void plat_thread_elevate(void) {}
 
-static void log_to_file_without_terminal(void) {
-    if (isatty(STDERR_FILENO)) return;
+// ---- process
+// stdout / stderr go to savagewind.log in the data folder (runtime/paths.h; rt_paths_init runs later, so the same rule
+// is applied here). Processes started by this one (the start screen re-executing itself for the game) append to the
+// same log. Started from a terminal (how players set SAVAGEWIND_* switches for a test) the log is shown there too:
+// before, the terminal had it instead of the file, and players attached an older savagewind.log (#527). The file is
+// written directly, so a crash's last lines are in it; a thread copies what it gets to the terminal, whose descriptor
+// stays open across the re-exec (SAVAGEWIND_LOG_ECHO_FD). In a development tree (an extracted/ folder here) stderr
+// stays where it goes.
+static char g_log_path[1024];
+static off_t g_echo_from;  // (where this process's part of the log starts)
+
+static void *log_echo_thread(void *arg) {
+    int out = (int)(intptr_t)arg, in = open(g_log_path, O_RDONLY);
+    if (in < 0) return NULL;
+    lseek(in, g_echo_from, SEEK_SET);  // (this process's part: the start screen's part was shown by it)
+    char buf[8192];
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n > 0) { if (write(out, buf, (size_t)n) < 0) break; continue; }
+        usleep(100000);
+    }
+    close(in);
+    return NULL;
+}
+
+// A launcher that starts this with --prepare (runtime/main.c) reads its progress lines from stdout: stdout stays where
+// it is, and only stderr goes to the log. plat_init runs before main() looks at its arguments.
+static bool prepare_asked(void) {
+    char args[4096];
+    FILE *f = fopen("/proc/self/cmdline", "rb");
+    if (!f) return false;
+    size_t n = fread(args, 1, sizeof args - 1, f);
+    fclose(f);
+    args[n] = 0;
+    for (size_t i = 0; i < n; i += strlen(args + i) + 1)
+        if (!strcmp(args + i, "--prepare")) return true;
+    return false;
+}
+
+static void log_to_file(void) {
     char dir[900];
     const char *env = getenv("SAVAGEWIND_DATA_ROOT"), *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     struct stat st;
@@ -161,9 +201,22 @@ static void log_to_file_without_terminal(void) {
         snprintf(prev, sizeof prev, "%s/savagewind.prev.log", dir);
         rename(g_log_path, prev);
     }
+    const char *e = getenv("SAVAGEWIND_LOG_ECHO_FD");
+    bool quiet = getenv("SAVAGEWIND_LOG_QUIET") != NULL;  // (savagewind <command>: its own output only, runtime/cli.h)
+    int echo = !quiet && e && isatty(atoi(e)) ? atoi(e) : -1;
+    if (echo < 0 && !quiet && isatty(STDERR_FILENO) && (echo = dup(STDERR_FILENO)) >= 0) {  // (no close-on-exec: kept by the game)
+        char fd[16];
+        snprintf(fd, sizeof fd, "%d", echo);
+        setenv("SAVAGEWIND_LOG_ECHO_FD", fd, 1);
+        dprintf(echo, "[log] written to %s and shown here\n", g_log_path);
+    }
     if (!freopen(g_log_path, append ? "a" : "w", stderr)) { g_log_path[0] = 0; return; }
-    dup2(STDERR_FILENO, STDOUT_FILENO);
+    setvbuf(stderr, NULL, _IONBF, 0);  // (reopened, stderr was buffered: lines lost at the re-exec, or in a crash)
+    if (!prepare_asked()) dup2(STDERR_FILENO, STDOUT_FILENO);
     setenv("SAVAGEWIND_LOG_APPEND", "1", 1);
+    g_echo_from = lseek(STDERR_FILENO, 0, SEEK_END);
+    pthread_t t;
+    if (echo >= 0 && pthread_create(&t, NULL, log_echo_thread, (void *)(intptr_t)echo) == 0) pthread_detach(t);
 }
 
 // The recompiled game code is built for a target this CPU runs (runtime/gamelib.h): say so instead of crashing with an
@@ -176,11 +229,13 @@ static void require_cpu(void) {
 }
 
 void plat_init(void) {
-    log_to_file_without_terminal();
+    log_to_file();
     require_cpu();
 }
 
 // (inside an AppImage: the binary in its mount, which stays mounted while this process lives - re-exec included)
+const char *plat_log_path(void) { return g_log_path; }
+
 bool plat_exe_path(char *buf, size_t size) {
     ssize_t n = readlink("/proc/self/exe", buf, size - 1);
     if (n <= 0) return false;
@@ -211,6 +266,8 @@ void plat_exec(char *const argv[]) {
     if (av && plat_exe_path(path, sizeof path)) execv(path, av);
 }
 
+void plat_exec_wait(char *const argv[]) { plat_exec(argv); }  // (exec keeps the exit status)
+
 // ---- diagnostics
 // Exported symbols only (the Makefile links with -rdynamic); frames in the generated code are left to the caller,
 // which maps them to guest functions (runtime/dispatch.c). Static runtime functions come out as the nearest guest
@@ -226,9 +283,12 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
 void plat_fatal_notice(void) {
     if (!g_log_path[0]) return;
     fflush(stderr);
-    char text[1200];
-    // (the GPU out of memory, vk.h VK_CHECK: the reason a player can act on, #117)
+    char text[2000];
+    // (the GPU out of memory, vk.h VK_CHECK: the reason a player can act on, #117; no usable GPU, device.c
+    // pick_device: its line names each GPU found and what its driver lacks)
     bool oom = false;
+    static char gpu[700], damaged[700];
+    gpu[0] = damaged[0] = 0;
     FILE *f = fopen(g_log_path, "rb");
     if (f) {
         static char tail[8192];
@@ -238,8 +298,23 @@ void plat_fatal_notice(void) {
         tail[fread(tail, 1, sizeof tail - 1, f)] = 0;
         fclose(f);
         oom = strstr(tail, "FATAL: the GPU ran out of memory") != NULL;
+        const char *bad = strstr(tail, "FATAL: your game files have a damaged copy");  // (fs_damaged_note, a bad dump)
+        if (bad) {
+            bad += 7;
+            size_t n = strcspn(bad, "\n");
+            snprintf(damaged, sizeof damaged, "\n\nIt stopped because %.*s", (int)(n < 600 ? n : 600), bad);
+        }
+        const char *g = bad ? NULL : strstr(tail, "FATAL: no usable GPU.");
+        if (g) {
+            size_t n = strcspn(g, "\n");
+            snprintf(gpu, sizeof gpu, "\n\n%.*s", (int)(n < 600 ? n : 600), g);
+        }
     }
-    snprintf(text, sizeof text, "Savage Wind stopped because of an error.%s\n\nDetails: %s",
+    snprintf(text, sizeof text, "Savage Wind stopped because of an error.%s%s%s%s\n\nDetails: %s", damaged, gpu,
+             gpu[0] ? "\n\nSavage Wind needs a graphics driver with Vulkan 1.3, or with Vulkan 1.2 and these extensions: VK_KHR_dynamic_rendering, VK_KHR_synchronization2, VK_EXT_extended_dynamic_state and VK_EXT_extended_dynamic_state2. Update Mesa or the "
+                      "driver for the graphics card named above. If its newest driver still lacks them, that card cannot "
+                      "run Savage Wind."
+                    : "",
              oom ? "\n\nThe graphics card ran out of memory. Integrated graphics share the PC's RAM, and Savage Wind keeps "
                    "the game's 3 GB of memory available to the GPU: with integrated graphics it needs 16 GB of RAM. Close "
                    "other programs and lower Video > Shadow resolution and the upscaler quality."
@@ -336,6 +411,29 @@ PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_
     return rc ? 0 : (PlatProc)pid;
 }
 
+// Another program on its own (platform.h): its own session (it stays when this process and its group end), stdin and
+// output to /dev/null
+bool plat_start_program(const char *const argv[]) {
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+#ifdef POSIX_SPAWN_SETSID
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);
+#else
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+#endif
+    pid_t pid;
+    int rc = posix_spawn(&pid, argv[0], &fa, &at, (char *const *)argv, environ);
+    posix_spawnattr_destroy(&at);
+    posix_spawn_file_actions_destroy(&fa);
+    return rc == 0;
+}
+
 void plat_proc_kill(PlatProc p) {
     kill(-(pid_t)p, SIGKILL);
     waitpid((pid_t)p, NULL, 0);
@@ -355,6 +453,18 @@ static int rm_entry(const char *path, const struct stat *sb, int flag, struct FT
 }
 bool plat_remove_tree(const char *dir) { return nftw(dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) == 0; }
 
+bool plat_file_flush(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    bool ok = fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+
 // End the process at once, skipping the library teardown: as on Windows, the GPU driver's threads crashed in exit()
 // while the game's threads still submitted work.
 void plat_terminate(void) { _exit(0); }
+
+bool plat_guest_sparse_heap_enabled(void) { return false; }
+
+void plat_accessibility_shortcuts(bool allow) { (void)allow; }  // (Windows only)

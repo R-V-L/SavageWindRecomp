@@ -48,6 +48,7 @@ ROUTES = [
     ('rito',     'rito',      180.0, -8.0, 10.0, (-3610.0, 300.0, -1730.0)),
     ('castle',   'castle',    180.0, 0.0, 10.0, (-254.0, 260.0, -400.0)),
     ('hateno',   'hateno',     90.0, -8.0, 10.0, None),
+    ('korok',    '462.6,249.6,-2110.1', 0.0, -8.0, 10.0, None),
 ]
 
 CONTINUE = '150:A:2,170:A:2,190:A:2,210:A:2'  # (SAVAGEWIND_SCRIPT_CLOCK=1: 30ths of a second) title, Continue
@@ -136,8 +137,17 @@ def gpu_sampler(stop, out):
 
 
 def linux_games():
-    """(pid, session id) of every running savagewind process (the AppImage's game binary or a plain build)."""
+    """(pid, session id) of every running savagewind process (the AppImage's game binary or a plain build). macOS has
+    no /proc: pgrep finds them."""
     found = []
+    if not os.path.isdir('/proc'):
+        out = subprocess.run(['pgrep', '-x', 'savagewind'], capture_output=True, text=True).stdout
+        for pid in out.split():
+            try:
+                found.append((int(pid), os.getsid(int(pid))))
+            except OSError:
+                pass
+        return found
     for pid in os.listdir('/proc'):
         if not pid.isdigit():
             continue
@@ -151,7 +161,12 @@ def linux_games():
     return found
 
 
-MY_SESSIONS = set()  # (Linux) the sessions of the games this script started
+MY_SESSIONS = set()  # Linux process groups owned by this script
+MY_PROCESSES = set()  # Windows PIDs owned by this script
+
+
+def powershell():
+    return shutil.which('pwsh') or 'powershell'  # (PowerShell 7 if there is one, else the one every Windows has)
 
 
 def others(tree):
@@ -159,11 +174,14 @@ def others(tree):
     processes this script did not start (the player's game)."""
     if os.name != 'nt':
         return ['{} (session {})'.format(p, s) for p, s in linux_games() if s not in MY_SESSIONS]
-    ps = subprocess.run(['powershell', '-NoProfile', '-Command',
+    ps = subprocess.run([powershell(), '-NoProfile', '-Command',
                          "Get-CimInstance Win32_Process -Filter \"Name='savagewind.exe'\" | "
                          "ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath)\" }"], capture_output=True, text=True)
-    mine = os.path.normcase(os.path.abspath(tree))
-    return [l for l in ps.stdout.splitlines() if l.strip() and mine not in os.path.normcase(l)]
+    if ps.returncode:
+        raise RuntimeError("Could not enumerate Windows game processes")
+    return [line for line in ps.stdout.splitlines()
+            if line.strip() and int(line.split(None, 1)[0]) not in MY_PROCESSES]
+
 
 
 def game_cwd(args):
@@ -195,6 +213,30 @@ def reset_cache(args, run_dir):
     return {'MESA_SHADER_CACHE_DIR': mesa}
 
 
+def one_per_core(cores):
+    """Affinity mask with one logical processor on each of the first `cores` physical cores (no SMT siblings)."""
+    if os.name != 'nt':
+        sib = {}
+        for cpu in sorted(os.sched_getaffinity(0)):
+            try:
+                with open('/sys/devices/system/cpu/cpu{}/topology/core_id'.format(cpu)) as f:
+                    sib.setdefault(f.read().strip(), cpu)
+            except OSError:
+                sib[cpu] = cpu
+        firsts = sorted(sib.values())
+    else:  # GetLogicalProcessorInformation: one RelationProcessorCore (0) record per physical core, with its mask
+        class Info(ctypes.Structure):
+            _fields_ = [('mask', ctypes.c_size_t), ('rel', ctypes.c_int), ('pad', ctypes.c_ubyte * 16)]
+        k32 = ctypes.WinDLL('kernel32')
+        size = ctypes.c_uint32(0)
+        k32.GetLogicalProcessorInformation(None, ctypes.byref(size))
+        buf = (Info * (size.value // ctypes.sizeof(Info)))()
+        if not k32.GetLogicalProcessorInformation(buf, ctypes.byref(size)):
+            raise OSError('GetLogicalProcessorInformation failed')
+        firsts = sorted((r.mask & -r.mask).bit_length() - 1 for r in buf if r.rel == 0)
+    return sum(1 << c for c in firsts[:cores])
+
+
 def launch(args, run_dir, size, affinity, extra_env):
     save = os.path.join(run_dir, 'save')
     shutil.copytree(args.save, save)
@@ -203,7 +245,9 @@ def launch(args, run_dir, size, affinity, extra_env):
         for line in f:
             key = line.split('=', 1)[0].strip()
             forced = {'window_size': size, 'frame_rate': '0', 'vsync': 'off', 'perf_overlay': 'off',
-                      'frame_generation': '0', 'fullscreen': '1' if args.fullscreen else '0'}
+                      'frame_generation': '0', 'volume': '0', 'fullscreen': '1' if args.fullscreen else '0'}
+            if args.potato:  # (a weak PC plays with the console's shadows: Extreme alone costs ~13 ms of GPU in a forest)
+                forced['shadow_resolution'] = 'console'
             ini.append('{} = {}\n'.format(key, forced[key]) if key in forced else line)
     ini_path = os.path.join(run_dir, 'settings.ini')
     with open(ini_path, 'w', encoding='utf-8') as f:
@@ -223,28 +267,77 @@ def launch(args, run_dir, size, affinity, extra_env):
         env[k] = v
     exe = args.exe or os.path.join(args.tree, 'build', 'savagewind.exe' if os.name == 'nt' else 'savagewind')
     log = open(os.path.join(run_dir, 'log.txt'), 'wb')
-    flags = 0x4 if (os.name == 'nt' and affinity) else 0  # CREATE_SUSPENDED: the mask is in place before any thread runs
+    if args.vram_mb:
+        env['SAVAGEWIND_VRAM_BUDGET_MB'] = str(args.vram_mb)  # (the budget the trim and the logs see)
+        env.setdefault('SAVAGEWIND_VK_HEAP_COPY_BUDGET_MB', str(args.vram_mb))  # (the heap copy plans for that card too)
+    # CREATE_SUSPENDED: the mask and the memory cap are in place before any thread runs
+    flags = 0x4 if (os.name == 'nt' and (affinity or args.ram_mb)) else 0
     argv = [exe] if args.data_root else [exe, 'extracted']  # (a data root of its own: its extracted/, as a player's)
     proc = subprocess.Popen(argv, cwd=args.tree, env=env, stdout=log, stderr=subprocess.STDOUT,
                             creationflags=flags, start_new_session=os.name != 'nt')  # (Linux: its own group, killed whole)
+    MY_PROCESSES.add(proc.pid)
     if os.name != 'nt':
         MY_SESSIONS.add(proc.pid)
     if flags:
         k32 = ctypes.WinDLL('kernel32')
         k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-        if not k32.SetProcessAffinityMask(int(proc._handle), affinity):
+        if affinity and not k32.SetProcessAffinityMask(int(proc._handle), affinity):
             proc.kill()
             raise OSError('SetProcessAffinityMask failed')
+        # --ram-mb: a hard cap on the working set (QUOTA_LIMITS_HARDWS_MIN_DISABLE | HARDWS_MAX_ENABLE). Windows keeps the
+        # pages over it on the standby list, so this imitates a small RAM's trimming, not a page file on a slow disk.
+        k32.SetProcessWorkingSetSizeEx.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint32]
+        if args.ram_mb and not k32.SetProcessWorkingSetSizeEx(int(proc._handle), 64 << 20, args.ram_mb << 20, 0x2 | 0x4):
+            proc.kill()
+            raise OSError('SetProcessWorkingSetSizeEx failed ({})'.format(ctypes.GetLastError()))
         ctypes.WinDLL('ntdll').NtResumeProcess(ctypes.c_void_p(int(proc._handle)))
     elif affinity:
         os.sched_setaffinity(proc.pid, [i for i in range(64) if affinity >> i & 1])
     return proc, log
 
 
+def reexec_child(parent_pid, executable):
+    """Find only a direct child of our launcher with the exact expected image."""
+    command = ('Get-CimInstance Win32_Process -Filter "ParentProcessId = {}" | '
+               'Select-Object ProcessId,ParentProcessId,ExecutablePath | ConvertTo-Json -Compress').format(int(parent_pid))
+    result = subprocess.run([powershell(), '-NoProfile', '-Command', command], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError('Could not inspect a Windows re-exec child')
+    rows = json.loads(result.stdout) if result.stdout.strip() else []
+    rows = rows if isinstance(rows, list) else [rows]
+    expected = os.path.normcase(os.path.abspath(executable))
+    found = [int(row['ProcessId']) for row in rows if row.get('ParentProcessId') == parent_pid and
+             row.get('ExecutablePath') and os.path.normcase(os.path.abspath(row['ExecutablePath'])) == expected]
+    return found[0] if len(found) == 1 else None
+
+
+def adopt_reexec(proc):
+    """Windows plat_exec exits its parent; keep waiting for that owned child."""
+    pid = reexec_child(proc.pid, proc.args[0])
+    if pid is None:
+        return False
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x100000 | 0x1000 | 1, False, pid)
+    if not handle:
+        raise OSError('Could not open the owned re-exec child')
+    old_handle, old_pid = proc._handle, proc.pid
+    proc._handle = type(old_handle)(handle)
+    proc.pid, proc.returncode = pid, None
+    old_handle.Close()
+    MY_PROCESSES.discard(old_pid)
+    MY_PROCESSES.add(pid)
+    print('Adopted Windows re-exec child {}'.format(pid), flush=True)
+    return True
+
+
 def wait_world(game, proc, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if proc.poll() is not None:
+            if os.name == 'nt' and proc.returncode == 0 and adopt_reexec(proc):
+                continue
             raise RuntimeError('the game exited during boot (exit code {:#x})'.format(proc.returncode & 0xffffffff))
         try:
             r = game.cmd('pos', ok=False)
@@ -310,11 +403,14 @@ OTHER_WAITS = tuple(profile_samples.WAITS) + ('core_acquire', 'kernel_preempt')
 _maps = {}
 
 
-def sample_shares(tree, path):
+def sample_shares(exe, path):
+    """Main and render thread time shares from build/samples.txt, named with the symbols of the exe that ran (a
+    release exe keeps them); swgame.dll only when it sits next to the exe (older builds)."""
     if not _maps:
-        b = lambda f: os.path.join(tree, 'build', f)
-        _maps['exe'] = (profile_samples.symbols(b('savagewind.exe')), 0x140000000, profile_samples.image_size(b('savagewind.exe')))
-        _maps['swgame'] = (profile_samples.symbols(b('swgame.dll')), 0x180000000, profile_samples.image_size(b('swgame.dll')))
+        b = lambda f: os.path.join(os.path.dirname(exe), f)
+        _maps['exe'] = (profile_samples.symbols(exe), 0x140000000, profile_samples.image_size(exe))
+        if os.path.exists(b('swgame.dll')):
+            _maps['swgame'] = (profile_samples.symbols(b('swgame.dll')), 0x180000000, profile_samples.image_size(b('swgame.dll')))
     bases, maps = {}, {}
     kinds = {MAIN_HANDLE: collections.Counter(), RENDER_HANDLE: collections.Counter()}
     with open(path) as f:
@@ -503,7 +599,8 @@ def measure(game, args, log_path, route, run_dir, tag):
         game.cmd('sample', 'start', args.sample, args.sample_us)
         time.sleep(args.sample)
         if game.poll(['sample', 'status'], ('done',), 120) == 'done':
-            shares = sample_shares(args.tree, os.path.join(args.tree, 'build', 'samples.txt'))
+            exe = args.exe or os.path.join(args.tree, 'build', 'savagewind.exe')
+            shares = sample_shares(exe, os.path.join(game_cwd(args), 'build', 'samples.txt'))
 
     presents = th_b['presents'] - th_a['presents']
     cpu = {k: (th_b[k] - th_a[k]) / presents for k in th_b
@@ -594,6 +691,8 @@ def stop_game(game, proc, log):
             except OSError:
                 pass
         proc.wait(10)
+    MY_PROCESSES.discard(proc.pid)
+    MY_SESSIONS.discard(proc.pid)
     log.close()
     time.sleep(3)  # (a game that just ended can keep the next one from starting)
 
@@ -768,6 +867,11 @@ def main(argv=None):
     rp.add_argument('--port', type=int, default=7790)
     rp.add_argument('--affinity', type=lambda s: int(s, 0), default=0, help='CPU mask, e.g. 0xff (logical processors 0-7)')
     rp.add_argument('--env', nargs='*', default=[], help='extra VAR=value for the game')
+    rp.add_argument('--ram-mb', type=int, default=0, help='Windows: hard working-set cap of the game process (MB)')
+    rp.add_argument('--vram-mb', type=int, default=0, help='video memory budget the game sees (SAVAGEWIND_VRAM_BUDGET_MB)')
+    rp.add_argument('--potato', action='store_true', help='a weak PC: 4 cores without SMT, 1280x720, 4 GB of RAM for '
+                    'the game, a 2 GB card (unless --affinity / --size / --ram-mb / --vram-mb say otherwise), the '
+                    "console's shadow resolution")
     rp.add_argument('--top', type=int, default=3)
     rp.add_argument('--sample', type=float, default=5, help='seconds of stack samples for the thread shares (0: none)')
     rp.add_argument('--sample-us', type=int, default=2000, help='stack sample interval (us)')
@@ -794,6 +898,11 @@ def main(argv=None):
         os.environ['PATH'] = r'C:\msys64\ucrt64\bin;' + os.environ.get('PATH', '')
     if args.action in ('run', 'boot'):
         args.ini = args.ini or os.path.join(args.tree, 'savagewind.ini')
+        if args.potato:
+            args.affinity = args.affinity or one_per_core(4)
+            args.size = args.size if '--size' in (argv or sys.argv) else ['1280x720']
+            args.ram_mb = args.ram_mb or 4096
+            args.vram_mb = args.vram_mb or 2048
         return run(args) if args.action == 'run' else boot(args)
     return table(args) if args.action == 'table' else rehitch(args)
 

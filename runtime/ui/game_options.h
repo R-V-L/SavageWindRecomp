@@ -1,7 +1,7 @@
 // Savage Wind's pages of the game's Options screen (runtime/ui/game_options.mm): their row model, and the Video page's
 // rows every platform has. Each platform composes its own Video page from them and its own rows, and words the Quit
 // question for what its answers do (D2: the desktop's window, VSync, HDR and frame generation (AMD FSR 3), and
-// quitting to the desktop or the start screen, in runtime/ui/video_page.mm; the PS5's display resolution, frame
+// quitting to the desktop or the start screen, in runtime/ui/game_options.mm; the PS5's display resolution, frame
 // generation (MihawkGen, at 119.88 Hz only), and both answers closing the title, in runtime/ps5/video_page.cpp).
 #pragma once
 #include <string>
@@ -9,10 +9,10 @@
 
 namespace opts {
 
-enum Page {
-    P_MAIN, P_GAMEPLAY, P_VIDEO, P_AUDIO, P_CONTROLS, P_KEYS, P_STICKS, P_PAD, P_LANGUAGE, P_COLOUR, P_ACCESS, P_COUNT
-};
-enum Action { A_NONE, A_PAGE, A_BIND_KEY, A_BIND_PAD, A_RESET_KEYS, A_RESET_PAD, A_RESTART, A_QUIT, A_SIZE_LIST };
+enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR,
+            P_HUD, P_ACHIEVEMENTS, P_COUNT };
+enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT,
+              A_SAVE_HDR_LOOK };
 enum { KIND_TOGGLE = 0, KIND_CHOICE = 1, KIND_BUTTON = 2 };
 
 struct Item {

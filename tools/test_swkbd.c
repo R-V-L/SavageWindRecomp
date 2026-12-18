@@ -1,5 +1,8 @@
 // #271: the UI's UTF-8 name must be returned in the encoding requested by ShowKeyboardArg.
 // Synthetic guest buffers and a replacement prompt exercise the actual HLE without a game or window.
+#include <stdint.h>
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 #include <assert.h>
 #include <uchar.h>
 #include "../runtime/hle/swkbd.c"

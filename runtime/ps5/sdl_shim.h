@@ -10,6 +10,7 @@ extern "C" {  // (the shared UI sources are C++)
 #endif
 typedef struct SDL_Window SDL_Window;
 
+#define SDL_VERSION_ATLEAST(x, y, z) ((x) < 3 || ((x) == 3 && ((y) < 4 || ((y) == 4 && (z) <= 0))))
 #define SDLCALL
 #define SDL_INIT_AUDIO 0x00000010u
 typedef uint32_t SDL_AudioDeviceID;
@@ -30,7 +31,10 @@ int SDL_GetAudioStreamQueued(SDL_AudioStream *);
 bool SDL_PutAudioStreamData(SDL_AudioStream *, const void *, int);
 bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *);
 bool SDL_SetAudioStreamGetCallback(SDL_AudioStream *, SDL_AudioStreamCallback, void *);
+bool SDL_ClearAudioStream(SDL_AudioStream *);
+bool SDL_FlushAudioStream(SDL_AudioStream *);
 void SDL_DestroyAudioStream(SDL_AudioStream *);
+bool SDL_LoadWAV(const char *path, SDL_AudioSpec *spec, uint8_t **audio_buf, uint32_t *audio_len);
 
 uint64_t SDL_GetTicks(void);
 
@@ -50,20 +54,30 @@ typedef uint16_t SDL_Keymod;
 #define SDL_KMOD_RALT 0x0200u
 #define SDL_KMOD_LGUI 0x0400u
 #define SDL_KMOD_RGUI 0x0800u
+#define SDL_KMOD_ALT (SDL_KMOD_LALT | SDL_KMOD_RALT)
+#define SDL_KMOD_CTRL (SDL_KMOD_LCTRL | SDL_KMOD_RCTRL)
+#define SDL_KMOD_GUI (SDL_KMOD_LGUI | SDL_KMOD_RGUI)
 // Scancodes are USB HID keyboard usages, as SDL's are (sceKeyboard reports the same usages)
 typedef enum {
     SDL_SCANCODE_UNKNOWN = 0,
     SDL_SCANCODE_A = 4, SDL_SCANCODE_C = 6, SDL_SCANCODE_D = 7, SDL_SCANCODE_E = 8, SDL_SCANCODE_F = 9,
     SDL_SCANCODE_I = 12, SDL_SCANCODE_J = 13, SDL_SCANCODE_K = 14, SDL_SCANCODE_L = 15, SDL_SCANCODE_M = 16,
     SDL_SCANCODE_O = 18, SDL_SCANCODE_P = 19, SDL_SCANCODE_Q = 20, SDL_SCANCODE_R = 21, SDL_SCANCODE_S = 22,
-    SDL_SCANCODE_T = 23, SDL_SCANCODE_U = 24, SDL_SCANCODE_W = 26,
+    SDL_SCANCODE_T = 23, SDL_SCANCODE_U = 24, SDL_SCANCODE_V = 25, SDL_SCANCODE_W = 26, SDL_SCANCODE_X = 27,
+    SDL_SCANCODE_Y = 28, SDL_SCANCODE_Z = 29,
     SDL_SCANCODE_1 = 30, SDL_SCANCODE_2 = 31, SDL_SCANCODE_3 = 32, SDL_SCANCODE_4 = 33, SDL_SCANCODE_5 = 34,
     SDL_SCANCODE_6 = 35, SDL_SCANCODE_7 = 36, SDL_SCANCODE_8 = 37, SDL_SCANCODE_9 = 38, SDL_SCANCODE_0 = 39,
     SDL_SCANCODE_RETURN = 40, SDL_SCANCODE_ESCAPE = 41, SDL_SCANCODE_BACKSPACE = 42, SDL_SCANCODE_TAB = 43,
-    SDL_SCANCODE_SPACE = 44, SDL_SCANCODE_GRAVE = 53, SDL_SCANCODE_CAPSLOCK = 57,
-    SDL_SCANCODE_F1 = 58, SDL_SCANCODE_F7 = 64, SDL_SCANCODE_F8 = 65, SDL_SCANCODE_F9 = 66,
-    SDL_SCANCODE_F11 = 68, SDL_SCANCODE_F12 = 69,
-    SDL_SCANCODE_INSERT = 73, SDL_SCANCODE_PAGEUP = 75, SDL_SCANCODE_DELETE = 76, SDL_SCANCODE_PAGEDOWN = 78,
+    SDL_SCANCODE_SPACE = 44, SDL_SCANCODE_MINUS = 45, SDL_SCANCODE_EQUALS = 46, SDL_SCANCODE_LEFTBRACKET = 47,
+    SDL_SCANCODE_RIGHTBRACKET = 48, SDL_SCANCODE_BACKSLASH = 49, SDL_SCANCODE_NONUSHASH = 50,
+    SDL_SCANCODE_SEMICOLON = 51, SDL_SCANCODE_APOSTROPHE = 52, SDL_SCANCODE_GRAVE = 53,
+    SDL_SCANCODE_COMMA = 54, SDL_SCANCODE_PERIOD = 55, SDL_SCANCODE_SLASH = 56, SDL_SCANCODE_CAPSLOCK = 57,
+    SDL_SCANCODE_F1 = 58, SDL_SCANCODE_F2 = 59, SDL_SCANCODE_F3 = 60, SDL_SCANCODE_F4 = 61, SDL_SCANCODE_F5 = 62,
+    SDL_SCANCODE_F6 = 63, SDL_SCANCODE_F7 = 64, SDL_SCANCODE_F8 = 65, SDL_SCANCODE_F9 = 66, SDL_SCANCODE_F10 = 67,
+    SDL_SCANCODE_F11 = 68, SDL_SCANCODE_F12 = 69, SDL_SCANCODE_PRINTSCREEN = 70, SDL_SCANCODE_SCROLLLOCK = 71,
+    SDL_SCANCODE_PAUSE = 72,
+    SDL_SCANCODE_INSERT = 73, SDL_SCANCODE_HOME = 74, SDL_SCANCODE_PAGEUP = 75, SDL_SCANCODE_DELETE = 76,
+    SDL_SCANCODE_END = 77, SDL_SCANCODE_PAGEDOWN = 78,
     SDL_SCANCODE_RIGHT = 79, SDL_SCANCODE_LEFT = 80, SDL_SCANCODE_DOWN = 81, SDL_SCANCODE_UP = 82,
     SDL_SCANCODE_KP_ENTER = 88, SDL_SCANCODE_KP_1 = 89, SDL_SCANCODE_KP_2 = 90, SDL_SCANCODE_KP_3 = 91,
     SDL_SCANCODE_KP_4 = 92, SDL_SCANCODE_KP_5 = 93, SDL_SCANCODE_KP_6 = 94, SDL_SCANCODE_KP_7 = 95,
@@ -96,7 +110,9 @@ bool SDL_SetWindowRelativeMouseMode(SDL_Window *window, bool enabled);
 typedef struct SDL_Gamepad SDL_Gamepad;
 typedef enum {
     SDL_GAMEPAD_TYPE_UNKNOWN = 0, SDL_GAMEPAD_TYPE_STANDARD, SDL_GAMEPAD_TYPE_XBOX360, SDL_GAMEPAD_TYPE_XBOXONE,
-    SDL_GAMEPAD_TYPE_PS3, SDL_GAMEPAD_TYPE_PS4, SDL_GAMEPAD_TYPE_PS5
+    SDL_GAMEPAD_TYPE_PS3, SDL_GAMEPAD_TYPE_PS4, SDL_GAMEPAD_TYPE_PS5, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, SDL_GAMEPAD_TYPE_GAMECUBE
 } SDL_GamepadType;
 typedef enum {
     SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
@@ -114,6 +130,14 @@ typedef enum {
 } SDL_GamepadAxis;
 #define SDL_STANDARD_GRAVITY 9.80665f
 typedef enum { SDL_SENSOR_ACCEL = 1, SDL_SENSOR_GYRO = 2 } SDL_SensorType;
+typedef uint32_t SDL_SensorID;
+typedef struct SDL_Sensor SDL_Sensor;
+#define SDL_INIT_SENSOR 0x00008000u
+SDL_SensorID *SDL_GetSensors(int *count);
+SDL_SensorType SDL_GetSensorTypeForID(SDL_SensorID sensor_id);
+SDL_Sensor *SDL_OpenSensor(SDL_SensorID sensor_id);
+void SDL_CloseSensor(SDL_Sensor *sensor);
+const char *SDL_GetSensorName(SDL_Sensor *sensor);
 SDL_JoystickID *SDL_GetGamepads(int *count);  // (SDL_free the list)
 void SDL_free(void *mem);
 SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID instance_id);
@@ -122,6 +146,15 @@ SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *gamepad);
 const char *SDL_GetGamepadName(SDL_Gamepad *gamepad);
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad);
 SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID instance_id);
+uint16_t SDL_GetGamepadVendor(SDL_Gamepad *gamepad);
+uint16_t SDL_GetGamepadProduct(SDL_Gamepad *gamepad);
+const char *SDL_GetGamepadSteamHandle(SDL_Gamepad *gamepad);
+SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID instance_id);
+uint16_t SDL_GetGamepadVendorForID(SDL_JoystickID instance_id);
+uint16_t SDL_GetGamepadProductForID(SDL_JoystickID instance_id);
+const char *SDL_GetGamepadNameForID(SDL_JoystickID instance_id);
+bool SDL_GetGamepadSensorData(SDL_Gamepad *gamepad, SDL_SensorType type, float *data, int num_values);
+bool SDL_HasGamepad(void);
 bool SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button);
 Sint16 SDL_GetGamepadAxis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis);
 bool SDL_GamepadHasSensor(SDL_Gamepad *gamepad, SDL_SensorType type);
@@ -144,9 +177,11 @@ typedef uint64_t SDL_WindowFlags;
 #define SDL_WINDOW_RESIZABLE 0x0000000000000020ull
 #define SDL_WINDOW_HIGH_PIXEL_DENSITY 0x0000000000002000ull
 #define SDL_WINDOW_VULKAN 0x0000000010000000ull
+#define SDL_WINDOW_OCCLUDED 0x0000000000008000ull
 #define SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"
 #define SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN "SDL.window.HDR_enabled"
 #define SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT "SDL.window.SDR_white_level"
+#define SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT "SDL.window.HDR_headroom"
 typedef struct {
     SDL_DisplayID displayID;
     uint32_t format;
@@ -158,6 +193,11 @@ typedef struct {
 } SDL_DisplayMode;
 bool SDL_Init(uint32_t flags);
 bool SDL_SetHint(const char *name, const char *value);
+const char *SDL_GetHint(const char *name);
+typedef enum { SDL_HINT_DEFAULT, SDL_HINT_NORMAL, SDL_HINT_OVERRIDE } SDL_HintPriority;
+bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriority priority);
+#define SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES "SDL_GAMECONTROLLER_IGNORE_DEVICES"
+#define SDL_HINT_GAMECONTROLLER_SENSOR_FUSION "SDL_GAMECONTROLLER_SENSOR_FUSION"
 SDL_DisplayID SDL_GetPrimaryDisplay(void);
 const SDL_DisplayMode *SDL_GetDesktopDisplayMode(SDL_DisplayID display);
 SDL_Window *SDL_CreateWindow(const char *title, int w, int h, SDL_WindowFlags flags);
@@ -166,6 +206,10 @@ bool SDL_GetWindowSizeInPixels(SDL_Window *window, int *w, int *h);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *window);
 const SDL_DisplayMode *SDL_GetWindowFullscreenMode(SDL_Window *window);
 SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *window);
+bool SDL_ShowWindow(SDL_Window *window);
+bool SDL_CreateDirectory(const char *path);
+void SDL_PumpEvents(void);
+const char *SDL_GetCurrentVideoDriver(void);
 bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool default_value);
 float SDL_GetFloatProperty(SDL_PropertiesID props, const char *name, float default_value);
 
@@ -180,13 +224,14 @@ enum {
     SDL_EVENT_JOYSTICK_ADDED,
     SDL_EVENT_GAMEPAD_AXIS_MOTION = 0x650, SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_GAMEPAD_BUTTON_UP,
     SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMOVED, SDL_EVENT_GAMEPAD_SENSOR_UPDATE = 0x659,
+    SDL_EVENT_SENSOR_UPDATE = 0x460,
 };
 #define SDL_EVENT_HEAD uint32_t type, reserved; uint64_t timestamp
 typedef struct { SDL_EVENT_HEAD; uint32_t windowID; uint32_t which; SDL_Scancode scancode; SDL_Keycode key;
                  SDL_Keymod mod; bool down, repeat; } SDL_KeyboardEvent;
 typedef struct { SDL_EVENT_HEAD; uint32_t windowID; const char *text; } SDL_TextInputEvent;
 typedef struct { SDL_EVENT_HEAD; float x, y, xrel, yrel; } SDL_MouseMotionEvent;
-typedef struct { SDL_EVENT_HEAD; Uint8 button; bool down; float x, y; } SDL_MouseButtonEvent;
+typedef struct { SDL_EVENT_HEAD; uint32_t which; Uint8 button; Uint8 clicks; bool down; float x, y; } SDL_MouseButtonEvent;
 typedef enum { SDL_MOUSEWHEEL_NORMAL, SDL_MOUSEWHEEL_FLIPPED } SDL_MouseWheelDirection;
 typedef struct { SDL_EVENT_HEAD; float x, y; SDL_MouseWheelDirection direction; } SDL_MouseWheelEvent;
 typedef struct { SDL_EVENT_HEAD; SDL_JoystickID which; } SDL_GamepadDeviceEvent;
@@ -194,6 +239,7 @@ typedef struct { SDL_EVENT_HEAD; SDL_JoystickID which; Uint8 axis; Sint16 value;
 typedef struct { SDL_EVENT_HEAD; SDL_JoystickID which; Uint8 button; bool down; } SDL_GamepadButtonEvent;
 typedef struct { SDL_EVENT_HEAD; SDL_JoystickID which; int32_t sensor; float data[3]; uint64_t sensor_timestamp; }
     SDL_GamepadSensorEvent;
+typedef struct { SDL_EVENT_HEAD; SDL_SensorID which; float data[6]; uint64_t sensor_timestamp; } SDL_SensorEvent;
 #undef SDL_EVENT_HEAD
 typedef union SDL_Event {
     uint32_t type;
@@ -206,11 +252,15 @@ typedef union SDL_Event {
     SDL_GamepadAxisEvent gaxis;
     SDL_GamepadButtonEvent gbutton;
     SDL_GamepadSensorEvent gsensor;
+    SDL_SensorEvent sensor;
     uint8_t padding[128];
 } SDL_Event;
 bool SDL_WaitEventTimeout(SDL_Event *event, int32_t timeout_ms);
 bool SDL_PollEvent(SDL_Event *event);
 bool SDL_PushEvent(SDL_Event *event);  // (any thread)
+typedef struct SDL_Thread SDL_Thread;
+SDL_Thread *SDL_CreateThread(int (*fn)(void *), const char *name, void *data);
+void SDL_DetachThread(SDL_Thread *thread);
 void ps5_input_poll(void);  // runtime/ps5/input.c: the devices' new records as events (SDL_PollEvent, main thread)
 
 // ---- timer and CPU
@@ -219,6 +269,11 @@ void SDL_Delay(uint32_t ms);
 void SDL_DelayPrecise(uint64_t ns);
 int SDL_GetNumLogicalCPUCores(void);
 int SDL_GetSystemRAM(void);
+void SDL_CPUPauseInstruction(void);
+const char *SDL_GetPlatform(void);
+typedef enum { SDL_THREAD_PRIORITY_LOW, SDL_THREAD_PRIORITY_NORMAL, SDL_THREAD_PRIORITY_HIGH } SDL_ThreadPriority;
+bool SDL_SetCurrentThreadPriority(SDL_ThreadPriority priority);
+static inline int SDL_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 #ifdef __cplusplus
 }

@@ -38,13 +38,16 @@ keys ni rutas personales.
 Issues y pull requests (#160, 2026-10-26): GitHub lee los formularios (`.github/ISSUE_TEMPLATE/`) y los workflows
 (`.github/workflows/`) de la rama por defecto, `main`, así que un cambio en ellos solo cuenta cuando llega a `main`.
 `triage.yml` etiqueta `needs-info` los bugs nuevos sin log, de una release vieja o de 1.8.2 (con un comentario que
-dice qué falta), `stale.yml` los cierra a los 7 días sin cambios y `retarget.yml` pasa a `test` las pull requests de
+dice qué falta), `stale.yml` los cierra a las 24 horas sin cambios (corre cada hora) y `retarget.yml` pasa a `test` las pull requests de
 forks abiertas contra `main`. Una etiqueta `triage-ok` deja un issue fuera del triage. **En cada release**: poner la
 versión nueva como "(latest)" en el desplegable "Savage Wind version" de `bug_report.yml` (el triage marca solo la
 opción "An older release").
 
 Releases: el zip de `make dist` (ver `docs/BUILD-windows.md`) se sube con `gh release create v<versión>
---prerelease` sobre el commit de `public`. Alpha 1 (`0.1.0-alpha.1`, 2026-10-17) se probó como jugador: zip
+--prerelease` sobre el commit de `public`. El `.dmg` de macOS (Apple Silicon) no se hace aquí, no hay Mac: al
+publicar la release, el workflow "macOS disk image" (`.github/workflows/macos-dmg.yml`) lo genera en un runner de
+GitHub y lo adjunta con su `.sha256`. Antes, alguien con Mac (devall96) prueba el artefacto que ese workflow deja al
+cambiar el empaquetado en `test` (Actions > macOS disk image). Alpha 1 (`0.1.0-alpha.1`, 2026-10-17) se probó como jugador: zip
 extraído en una carpeta nueva, PATH sin MSYS2, preparación desde la pantalla de inicio (copia, `romfs.bin`,
 generación y compilación con swgen + zig: 2308 s con 12 hilos) y PLAY hasta tener a Link en el Santuario, a 30
 fps. La carpeta queda en ~30,5 GB (romfs 15 GB, `romfs.bin` 15,1 GB, `swgame.dll` 209 MB), ~32 GB durante la
@@ -409,6 +412,17 @@ Pendiente:
      que se hace pasar por DualShock 4 puede dejarlo quieto o hacerlo saltar, y cada lectura se descartaba (0 s o un
      tercio de segundo desde la anterior): el apuntado se quedaba quieto aunque las lecturas siguieran llegando (sospecha en #220). Ahora una
      lectura sin tiempo usable cuenta como un periodo de muestreo (la frecuencia que da SDL).
+     Rehecho para Alpha 6 (2026-11-15, #136): la sensibilidad y la inversión van en los ejes del mundo (izquierda /
+     derecha alrededor de la gravedad, arriba / abajo alrededor de la derecha de la vista: `aim_turn`), no en los del
+     mando, que en vertical (un handheld) dejaban el giro horizontal sin sensibilidad ni inversión; en un santuario
+     el juego recibe la pose física. Un informe repetido (mismo tiempo del sensor y mismos valores: un mando sondeado
+     más rápido que su sensor, #759) se descarta; con el reloj del sensor parado cuenta el tiempo del evento. La fuente
+     ya no es siempre el mando en uso (`motion_pads`): el mismo mando visto dos veces (DS4Windows, DSX, Handheld
+     Companion, Steam Input: sus botones bajan a la vez) sigue con el sensor del real, y los mandos que Steam Input
+     oculta (salvo los de Valve) se abren antes de `SDL_Init` solo por sus sensores. DSU también en Windows (Winsock,
+     `motion_dsu_axes`), el Deck virtual de InputPlumber (28DE:12FE / uhid), y los sensores del propio handheld por
+     la API de sensores de SDL. Opciones: Motion source (con el estado en la descripción), Vertical motion
+     sensitivity, Lean to turn. Pruebas: `tools/test_motion_sensors.c`.
    - Iconos de botones (2026-10-22, `runtime/nvn/glyphs.c`): BOTW dibuja los botones de sus avisos (HUD, menús,
      diálogos) como caracteres de su propia fuente de mapa de bits `External_00.bffnt` (en `Font/Font_*.sbfarc`,
      igual en todas las regiones): 51 glifos en U+E040..E091, celdas de 50x50 (a 51 px) en una hoja BC4 de 256x1024
@@ -530,8 +544,15 @@ Pendiente:
          "Precompilar shaders" (dice "Hecho", "Volver a hacer" o "Sin hacer", con el número de shaders y la fecha de
          la última vez). Una barra con el paso (leer los archivos, traducir y compilar, pipelines) y la cuenta; Esc o
          B la para y lo hecho se queda. `savagewind --precompile-shaders` hace lo mismo sin el menú (ventana oculta
-         con `SAVAGEWIND_HIDDEN=1`); `savagewind --scan-shaders` solo cuenta lo que encuentra y cuántos de los shaders
+         con `SAVAGEWIND_HIDDEN=1`); `--precompile-shaders-if-needed`, solo si no están al día (`shader_precompile_status`
+         distinto de 1; si lo están, sale enseguida); `savagewind --scan-shaders` solo cuenta lo que encuentra y cuántos de los shaders
          del registro de claves (abajo) están entre ellos (`SAVAGEWIND_SCAN_LIST=1`: shaders por archivo).
+       - Al iniciar (2026-11-18): con "Precompilar todos los shaders" activado, un inicio normal cuyos shaders no
+         están precompilados para esta GPU y este driver (nunca hechos, o hechos por otro driver o traductor: una
+         actualización del driver, la carpeta de datos de otro PC, archivos del juego preparados sin la pantalla de
+         inicio) pasa antes por la pantalla de inicio (`LAUNCHER_SHADERS` en `runtime/main.c`): los precompila en la
+         barra de progreso (Esc o B la para) y sigue al juego. El estado necesita el dispositivo (driver y GPU de las
+         librerías), así que la ventana se crea oculta antes del arranque, como en Windows.
        - De dónde salen (`runtime/nvn/shader_archive.c`): de la RomFS del propio usuario (`romfs/`), en los
          archivos desde los que el juego sube sus shaders a NVN: FSHA con ficheros BNSH de nn::gfx (materiales,
          terreno, hierba: `*.sbfsha`, `*.bfsha` dentro de `*.ssarc`), SHARCB de agl/gsys (`*.sharcb`: postproceso,
@@ -668,6 +689,13 @@ Pendiente:
          se lee al crear la ventana, antes de la precompilación de la pantalla de inicio, la precompilación vuelve a
          leerla y arranca el precalentamiento cuando la semilla ha entrado (`vk_pso_rewarm`): si no, el primer
          arranque tras la instalación enlazaba todo en el draw y solo el siguiente precalentaba.
+       - 2026-11-14: la semilla pasa a 8.561 pipelines (una vuelta de una hora por torres, pueblos, lugares, establos y
+         santuarios con TAA + FSR 3, SMAA al 75 %, FSR 1 y sombras altas: los ajustes de AA y escalado dan casi todos
+         los nuevos). El zip de Problem report lleva `pipelines/vk_pipelines.list` y `pipelines/vk_shader_keys.list`
+         del jugador, y `tools/merge_seed_report.py <zips>` los convierte en semilla (`--export-pipeline-seed` con
+         `SAVAGEWIND_CACHE_DIR` en una carpeta aparte, `SAVAGEWIND_PSO_FOREIGN=1` para una lista de otra GPU y
+         `SAVAGEWIND_SEED_TRANSLATOR=<id>` para los ids de otra build) y añade a `vk_pipelines.seed` los que falten.
+         Solo entran pipelines cuyos shaders están en los archivos del juego con las claves del registro del jugador.
        - "Shaders asíncronos" pasa a estar activado por defecto (`settings_version` 4: los ficheros de la versión 3
          con 0 toman el nuevo valor, porque el menú escribía todas las claves). Qué se salta y qué no
          (`draw_` en `exec.c`): un draw cuyo pipeline aún se construye se salta cuando sus targets se dibujaron en el
@@ -799,6 +827,27 @@ Pendiente:
        por la razón del frame (`rt_arrow_gravity`, 1 a 30 FPS, sin la cámara lenta, como en la consola). Prueba:
        `SAVAGEWIND_LOG_ARROW=1` y `SAVAGEWIND_SCRIPT_CLOCK=1` disparando con ZR a 30, 60 y 120: la velocidad en el
        tiempo es la misma.
+     - Decaimiento del planeador (experimental, activo por defecto; `SAVAGEWIND_GLIDE_DECAY=0` lo desactiva): la
+       actualización del planeador que comprueba el stick aplica su parámetro `OverSpeedDec` a la velocidad en `+0x181c`
+       y `+0x1824` una vez por actualización del juego, sin paso de tiempo. Hay **cuatro** sites simétricos (1.9.0): dos
+       `fsub` que restan (`+0x181c` en 0x7000c866f0, `+0x1824` en 0x7000c867b4) y dos `fadd` espejo que suman
+       (`+0x181c` en 0x7000c86718, `+0x1824` en 0x7000c867dc). Sin escalar, un sangrado medido de 0,002 por
+       actualización hace perder el impulso de un lanzamiento de windbomb entre 30 y 200 fps (cuantos más fps, antes).
+       La razón es direccional: un objetivo de planeo positivo toma la rama `fsub` (resta) y uno no positivo toma la
+       `fadd` (suma hacia cero); Por defecto una sola opción escala
+       **las cuatro** operaciones por `g_frame_ratio` (la razón del frame: 1 a 30 fps, menor por encima):
+       `rt_glide_overspeed_dec` para los `fsub` y `rt_glide_overspeed_add` para los `fadd`, con el mismo factor en
+       ambos. Con `SAVAGEWIND_GLIDE_DECAY=0` vuelve la operación del juego sin escalar (`v - dec` y `v + dec`) bit a bit
+       a cualquier FPS. A 30 fps (razón 1) los cuatro caminos dan el mismo resultado bit a bit que la consola, así que
+       ahí no cambia nada. **Validación disponible**: el entorno de las trazas fue Windows, NVIDIA GeForce RTX 5080
+       (controlador 621.14), 2560x1440, juego 1.9.0 y Savage Wind 0.6.0-alpha.6 (c9c9a0f). **Datos medidos en las
+       trazas**: a 30 fps (razón ~1,000) el decremento horizontal era 0,00200 por actualización (~0,060 por segundo
+       de juego; 36->30 m/s) y la retención de `a20bc` ~0,97/0,94/0,88 a 0,5/1/2 s de juego; antes del parche, a
+       ~200 fps (paso ~0,083, razón ~0,105) el mismo 0,00200 por actualización suponía ~0,55 por segundo de juego
+       (~9 veces más rápido; 52->10 m/s) y una retención de ~0,61 a 1 s y ~0,27 a 2 s. Ambas componentes `a181c` y
+       `a1824` decaían igual; `a20c8`=0,350, `a209c`=1,0 y `a1844`/`a1848` correctos en tiempo de juego. Esa
+       ejecución registró entre ~180 y ~360 fps (ajuste de 360). No hay constancia en las trazas de que el
+       interruptor `SAVAGEWIND_GLIDE_DECAY=0` se haya probado en el juego.
      - Micropasos del solver de Havok (#161): antes de cada paso de física el juego le da al solver
        round(delta frame x 6) micropasos (1.9.0 0x700156f930): 6 a 30 FPS, 3 a 60, 2 a 120, siempre la misma
        duración de micropaso. Con menos micropasos por paso el solver cede más ante lo que toca a Link: con un cuco
@@ -808,15 +857,25 @@ Pendiente:
        0,56 m a ~90 FPS. Prueba (corridas ocultas en Kakariko, `SAVAGEWIND_TEST_WARP=1834.4,221.9,959.0`, coger el
        cuco con A y saltar con X, altura de Link en PlayerInfo +0x8c): 0,634 m a 30, 0,640 a 60, 0,639 a ~85-120;
        el salto normal sigue en 0,68.
-     - Bruma (Vídeo > Bruma, `haze` en el ini, `services/fs.c` `haze_patch`): la neblina del exterior de BOTW es su
+     - Bruma (Vídeo > Opciones avanzadas > Bruma, `haze` en el ini, `services/fs.c` `haze_patch`): la neblina del exterior de BOTW es su
        dispersión atmosférica, por clima en `Pack/TitleBG.pack` `WorldMgr/normal.bwinfo` (AAMP, 20 climas en el objeto
        raíz): `CalcMie` y `CalcRayleigh` (lo blanco y lo azul del aire: más bajos, más claro; a 0,6x el cielo se oscurece
-       y vira a turquesa) y `CalcSfParamNear` (0 o negativo: la bruma de cerca, la mínima en 0). El ajuste k (0-100 %)
+       y vira a turquesa) y `CalcSfParamNear` (0 o negativo: la bruma de cerca, la mínima en 0). El ajuste k (75-100 %)
        da 0,7 + 0,3 k veces los dos primeros y k veces el tercero, como un parche de lectura sobre los bytes del archivo
        (mismo tamaño; AAMP comparte los valores iguales entre parámetros: cada uno se cambia una vez). El juego lo lee
        al arrancar: el cambio vale desde el siguiente inicio. 100 % no toca nada. Los objetos Fog de los perfiles de
        entorno (`Env/env.sgenvb`, `fog_world` etc.) se probaron antes: a 0 no cambian nada visible. Comparado desde la
        torre de Hebra a mediodía con cielo despejado (bruma 50 %: montañas lejanas con su color, cielo azul).
+     - Preset gráfico y Opciones avanzadas (Alpha 5, `settings.c` `k_gpreset`, `vulkan/exec.c`): el preset fija a la vez
+       distancia de dibujado, resolución de sombras, bloom, profundidad de campo y resolución dinámica. Potato: distancia
+       Potato, sombras 448, sin bloom ni desenfoque lejano, resolución dinámica; Original: como la consola; High: distancia
+       "High" (`medium` en el ini), sombras 2048; Savage: distancia "Savage" (`high` en el ini), sombras 4096. Lo que no
+       coincide con ninguno se muestra como Personalizado. Bloom off (`bloom = 0`): los draws del bloom
+       (`bloom_scale.h` `bloom_native_target`) limpian su imagen a negro en vez de dibujar; profundidad de campo off
+       (`depth_of_field = 0`): se salta el desenfoque lejano (fs f7731492223eb16a). Resolución dinámica:
+       el modo Dynamic del escalador (nvn/output_scale.c, sigue la tasa de fotogramas); el `dynamic_resolution` viejo
+       (los ReportCounter del juego con su tiempo real, como `SAVAGEWIND_VK_COUNTER=live`) ya no se lee. Densidad de pasto: pendiente, no se
+       encontró aún el draw de las hojas de pasto.
      - Giro de los cuerpos que mueve el juego (#209): las piezas "keyframed" (el suelo de una Bestia Divina al
        inclinarse, ascensores, puertas) reciben cada fotograma un objetivo (FUN_710130d19c, una matriz 3x4) y cada paso
        de física la velocidad que las lleva a él (1.9.0 0x70012d5598): la angular sale del ángulo del giro que falta,
@@ -829,6 +888,30 @@ Pendiente:
        Link quieto sobre Medoh inclinándose a 120 FPS: velocidad angular del suelo constante (pasos parados del 49 % al
        3 %, solo al arrancar o parar el giro); variación de la velocidad vertical de Link de 0,9-1,6 m/s a 0,07-0,13
        (a 30 FPS, 0,04-0,05).
+     - Desactivación de Havok (#398): Havok decide que un cuerpo se ha parado contando pasos de física, y el juego da
+       uno por fotograma. (1) Cada cuerpo (hkpMotion +0xd) mira cada 4 pasos si sigue a menos de 2 cm de donde estaba
+       (cada 16, a menos de 8 cm); con 6 seguidas su isla se duerme (1.9.0 0x700011f95c sin restricciones,
+       0x70001207cc con ellas; el contador del mundo +0x3ef, 0x70000f5e20 y 0x700012644c, alterna los avisos de las
+       comprobaciones): 24 pasos son 0,8 s a 30 FPS y 0,07 s a 360. (2) En su último paso el solver frena a un cuerpo
+       más lento que los umbrales de su clase de desactivación (x 0,968 / 0,953 / 0,94 / 0,936) y lo para por debajo de
+       su velocidad de sueño (hkpWorld +0x314, 0x20 por clase: +8 el multiplicador, +0xc la velocidad de sueño; 1.9.0
+       0x7000148834). Desde el reposo un cuerpo gana gravedad x paso en un paso: a 360 FPS la doceava parte que en un
+       fotograma de la consola, por debajo de la velocidad de sueño, y se paraba otra vez en cada paso. En Ree Dahee la
+       bola cae en la rampa larga subiendo, se para un instante y vuelve a bajar hacia su interruptor: a 260-360 FPS se
+       dormía en ese instante (velocidad 0, isla inactiva, contadores 7/3) y no se movía más; a 60 bajaba (sondas de la
+       bola cada 0,1-0,4 s con el endpoint de control, `mem read` del hkpWorld [[[[0x7001e96888]+0x30]]+8]). Los
+       parches `phys_tick`, `phys_tick_mt`, `phys_motion_tick` y `phys_motion_tick_c` (`rt_phys_tick`,
+       `rt_phys_ticked`) cuentan fotogramas de la consola por mundo (la razón del fotograma, sin la cámara lenta) y
+       solo el paso que completa uno cuenta las comprobaciones: todos a 30 FPS (lo del juego), uno de cada 2 a 60, uno
+       de cada 12 a 360. El solver frena y para en todos los pasos, a escala de su duración r en fotogramas de la
+       consola (1 como mucho): el multiplicador elevado a r y la velocidad de sueño x r, porque lo que un paso suma a
+       la velocidad de un cuerpo es proporcional a su duración: frena lo mismo por segundo que en la consola y se para
+       cuando allí se pararía, y los pasos entre dos fotogramas siguen amortiguando lo que está entre dos empujes.
+       `SAVAGEWIND_PHYS_TICK=0` deja el juego como estaba. Probado con la partida del jugador en Ree Dahee: la bola
+       baja hasta su interruptor sin límite (~180-360 FPS), a 120, 60 y 30 (a 30, los valores y el ritmo del juego
+       sin cambios). Aparte, sin relación con esto: a 120 FPS y sin límite el interruptor de suelo con Link encima
+       tiembla ~1 cm (el botón, un cuerpo dinámico entre el impulso de su IA, el límite de su guía y el peso de Link;
+       medido 9-12 mm de pico a pico con `SAVAGEWIND_PHYS_TICK=0` también); a 60 y 30 no.
      - Vsync: Vídeo > Sincronización vertical (ver "VSync y VRR" abajo). Por defecto Rápida (MAILBOX), sin tearing;
        cada refresco muestra la imagen más nueva. Una frecuencia que divide la del monitor (60 en 60/120/240 Hz) es
        la más fluida; una que no (60 o 90 en 144 Hz) alterna 2 y 3 refrescos por imagen; por encima de la del
@@ -912,7 +995,9 @@ Pendiente:
      `SAVAGEWIND_LOG_OPTIONS=1` registra cada valor que se guarda desde la pantalla de opciones, con la hora;
      `SAVAGEWIND_LOG_SCREENS=1` el estado de pausa y las pantallas de interfaz que existen;
      `SAVAGEWIND_DUMP_DATA_AT=<frames>` vuelca `.data` y `.bss` de main a `build/data_<frame>.bin` (para comparar
-     estados del juego).
+     estados del juego); `SAVAGEWIND_DEBUG_FIXED_STEP=<fps>` da al juego siempre el paso de esa frecuencia, sea cual
+     sea la real: su lógica corre como a esos FPS, más lenta o más rápida que el tiempo real (así se reprodujo a 180 FPS
+     en este PC, que no llega a ellos en esa escena, la salida del Santuario de la Vida de #364).
    - 60 FPS estables en el mundo abierto (2026-10-20). Dónde se iba el frame (perfilador de muestreo y
      `SAVAGEWIND_TIMELINE`): el hilo principal (0x101) graba ~30 de las ~62 listas del frame y hace el cálculo; dos
      hilos de trabajo graban el resto; el hilo de render (sead, 0x7000d81100) entrega UNA lista por frame
@@ -941,6 +1026,11 @@ Pendiente:
        a compilar. Sin instrucciones FMA `simd.h` usa su propio fma (`simd_softfma.h`, que sigue al MXCSR como
        ellas; `tools/test_softfma.c` lo compara bit a bit): el de glibc se equivoca con FTZ / DAZ o redondeos
        dirigidos. `SAVAGEWIND_COMPAT_CPU=1` elige el compatible en cualquier CPU (para comparar los dos).
+       Ese fma exacto le cuesta ~10% de fps al compatible (4 núcleos, 720p: Kakariko 134 frente a 154). Por eso
+       "Cálculo rápido" (Video > Opciones avanzadas, `fast_fma`, solo en esas CPUs, activado por defecto) lo cambia
+       por x*y + z con dos redondeos (`simd_fma_unfused`, que el runtime pone en la librería por `GameLibTables`
+       una vez por frame, `gamelib_sync`): 151 fps, a ~2% del v3. El último bit de algunos resultados puede salir
+       distinto del de la consola. `SAVAGEWIND_FAST_FMA=0/1` manda sobre el ajuste; el log dice cuál está activo.
      - Unos ~10 dispatches por frame escriben en la memoria del juego con STG (sus storage buffers, 7-8 por dispatch,
        pequeños, en el heap importado), el primero ~100 draws dentro del frame. Para no copiar en la CPU memoria a
        medio escribir, el resto de la lista iba a la GPU de una vez al final: la GPU esperaba a que se tradujera todo
@@ -963,7 +1053,16 @@ Pendiente:
        es completa. Medido con 2+2 pasadas alternas (Kakariko, establo y Hateno, sin límite de FPS, 1280x720): 40,1 →
        54,0, 47,8 → 63,6 y 51,5 → 59,0 fps; la GPU ocupada del 74-83 % al 98-99 %. Sin saltos de brillo en 60 capturas
        seguidas de día, de noche, con lluvia y dentro de Vah Ruta, y la foto de la cámara correcta.
-       `SAVAGEWIND_GPU_OVERLAP=0` lo quita.
+       `SAVAGEWIND_GPU_OVERLAP=0` lo quita. Eso cuenta con que el frame aplazado ya está en manos del driver: desde
+       Alpha 5 presenta el hilo grabador, y un limitador de FPS externo (RivaTuner, Radeon Chill), que duerme dentro de
+       `vkQueuePresentKHR`, lo dejaba ahí con ese frame sin entregar mientras el juego escribía el siguiente encima.
+       Las partículas de lluvia y antorchas (vértices que escriben la CPU y los shaders, leídos en su sitio) salían
+       estiradas un frame (#620, #629, #683, #717, #776). Ahora aplazar un fence espera a que su envío llegue al driver
+       (`deferred_handed_over`): con el limitador imitado en la lluvia fuerte de Lanayru, lo que la CPU reescribía antes
+       del envío pasa de ~20 % de las muestras a 0 y no se ven partículas estiradas; sin limitador cuesta ~1 % (123,0
+       frente a 124,4 fps, 4+4 pasadas alternas, RTX 3060). `SAVAGEWIND_VK_OVERLAP_HANDOVER=0` lo quita;
+       `SAVAGEWIND_DEBUG_PRESENT_LIMIT=<fps>` imita un limitador así y `SAVAGEWIND_VK_RACE_PROBE=1` mide la memoria que
+       el juego lee en su sitio y cambia entre la traducción y el envío o la espera (líneas `[race]`).
      Además:
      - Copias de constant buffers: se comparten en toda la lista (antes, solo dentro de cada trozo de ~300 draws que
        va a la GPU) y `UpdateUniformBuffer` (~450 por frame en el mundo, sobre solo ~40 rangos pequeños) invalida solo
@@ -1122,7 +1221,7 @@ Pendiente:
      (`radv_src_access_flush` añade `AC_BARRIER_INV_L2`); con barreras por imagen no (`radv_image_is_l2_coherent`).
      Si desde la última barrera completa solo hubo pases (ni copias, ni dispatch, ni subidas, ni escrituras a la
      memoria del juego, ni lecturas de targets lineales: todo eso va tras una barrera completa, que marca
-     `bar_other`), la barrera del pase siguiente nombra las imágenes de esos pases (las de sus vistas de attachment,
+     `barr.other`), la barrera del pase siguiente nombra las imágenes de esos pases (las de sus vistas de attachment,
      tras `vk_view`) más una dependencia de ejecución para lo demás; una imagen diferida fuerza la completa.
      `SAVAGEWIND_VK_FULL_PASS_BARRIER=1` vuelve a la barrera completa. La validación de sincronización
      (`VK_LAYER_VALIDATE_SYNC=1` con `VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1`, mensajes con
@@ -1131,6 +1230,16 @@ Pendiente:
      `test` (36a02bc, con #108), 3+3 pasadas alternas sin límite de FPS a 1280x720 en una Radeon 660M: GPU por frame
      −1,9 % en Kakariko, −1,1 % en el establo del río y −1,9 % en la puerta de la Ciudad Gerudo; FPS +1,3 % en
      Kakariko (los otros dos, +1,1 y +0,8 %, dentro del ruido).
+   - Clears como load op del pase (2026-11-13): un clear del juego que es el primer comando de un pase y cubre todo el
+     render area se graba como `loadOp = CLEAR` del attachment (color, depth o stencil) en vez de `LOAD` seguido de
+     `vkCmdClearAttachments`: el target ya no se lee solo para sobrescribirlo (`clear` ofrece el valor y `begin_pass`
+     lo toma, en `exec.c`). Un clear que llega tras un draw, con máscara parcial o con scissor menor que el render area
+     queda como antes. En el recorrido de la Meseta de los Albores, a 1280x720: 28,6 clears por frame (el contador
+     `clears folded` de la línea `[vk]` de estadísticas) y ~9,7 M de píxeles de attachment sin leer por frame (~8 % de
+     las lecturas; ~39 MB por frame a 4 B/píxel, estimado con un contador aparte). En una Radeon Renoir (RADV, Mesa
+     26.2.6) los FPS no cambian: 44,09 ± 1,01 con y 43,61 ± 2,36 sin, cinco corridas alternas de cada uno; una corrida
+     de cada brazo tuvo un tirón de 100-190 ms ajeno al cambio. En esa GPU el límite está en otro sitio.
+     `SAVAGEWIND_VK_NO_CLEAR_FOLD=1` vuelve a los `vkCmdClearAttachments`.
    - Fallos gráficos que quedaban en la Alpha 2 (2026-10-22):
      - Consulta de oclusión del sol: `ReportCounter` con `SAMPLES_PASSED` (tipo 1) devolvía siempre 0 muestras y
        `ResetCounter` no hacía nada. BOTW dibuja una vez por frame el disco del sol con prueba de profundidad y sin
@@ -1247,7 +1356,7 @@ Pendiente:
        del panel c3[33]): una capa cuya matriz el juego hizo sin sead (el cursor de selección) recibe la ensanchada;
        un panel de una capa de 40° que cubre todo el ancho 16:9 (fundidos, el negro de la carga, el fondo borroso de
        los menús) recibe la 16:9, que lo estira a la ventana; un panel entero fuera del 16:9 (partes del layout que en
-       la consola no se ven) no se dibuja (`hud_clip`). Los scissors parciales del target final se comprimen igual
+       la consola no se ven) no se dibuja (`drw.hud_clip`). Los scissors parciales del target final se comprimen igual
        (`scissor_rect`: la máscara del minimapa).
      - Menús: con el estado de pausa 2 (páginas del menú de pausa y mapa, `framepace_menu_ui`) se presenta el centro
        16:9 de la imagen con bandas (`OutScale.crop`), igual que en una pantalla 16:9; el menú rápido (estado 4) llena
@@ -1387,7 +1496,7 @@ Pendiente:
      textos (`ui_merge_fallback_font`), y cada contexto rehace sus fuentes al cambiar el idioma.
      `tools/i18n_check.py` lista los textos que le faltan a cada tabla (`--missing <idioma>` los imprime como
      líneas `T(...)`); `SAVAGEWIND_MENU_LANG=<código>` (p. ej. `ja`) fuerza el idioma de los menús para probar.
-     Las doce tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th). ImGui 1.91.9 solo
+     Las catorce tablas están completas (es, fr, de, it, nl, ru, pt, ja, ko, zh-Hans, zh-Hant, th, he, tr). ImGui 1.91.9 solo
      corta líneas en espacios: `third_party/imgui/imgui_draw.cpp` (`ImFont::CalcWordWrapPositionA`) lleva un
      parche local que también corta entre caracteres CJK, respetando la puntuación. El tailandés no separa
      palabras con espacios: sus textos llevan espacios entre frases, que es donde se cortan las líneas. Su fuente
@@ -1395,6 +1504,17 @@ Pendiente:
      del sistema (Leelawadee UI, Tahoma). ImGui no posiciona marcas combinantes con GPOS: las vocales y tonos de
      Noto Sans Thai tienen avance 0 y caen sobre la letra anterior, que se lee bien en los tamaños del menú.
      Dentro del juego, las páginas de Opciones se dibujan con la fuente tailandesa del propio juego.
+     El hebreo (`he`) no es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=he` lo elige. Se escribe de
+     derecha a izquierda: sus textos están en orden lógico (el de lectura) y cada línea se dibuja en orden visual,
+     con un subconjunto del algoritmo bidireccional de Unicode (`ui_visual_order` / `visual_line` en `i18n.mm`:
+     los tramos latinos y los números conservan su orden, el resto se invierte y los paréntesis se reflejan).
+     ImGui lo hace con otro parche local (`GImTextReorderLine`, `ImFont::RenderText`): corta las líneas sobre el
+     texto lógico, las reordena y alinea a la derecha las de un párrafo en el ancho de la más larga; la
+     disposición de los menús no se refleja. Las páginas de Opciones del juego reciben cada línea ya reordenada
+     (`put_text`) y necesitan una fuente del juego con hebreo. Fuente: Noto Sans Hebrew Medium (OFL,
+     `third_party/fonts/NotoSansHebrew`), y si falta, la del sistema (Segoe UI, Arial).
+     El turco (`tr`) tampoco es un idioma de texto del juego: solo `SAVAGEWIND_MENU_LANG=tr` lo elige (los glifos
+     de Latin Extended-A y las mayúsculas `i` -> `İ`, `ı` -> `I` ya vienen en Fira Sans e `i18n.mm`).
    - Ajustes dentro del juego (2026-10-18): la pantalla Ajustes del propio juego (pausa > Sistema > Ajustes, u
      Opciones en el menú del título) lleva las páginas de Savage Wind y sustituye al overlay en el juego (F1, Esc y el
      botón Home ya no lo abren; `SAVAGEWIND_OVERLAY=1` lo devuelve; Esc suelta el cursor). La primera página es una
@@ -1492,10 +1612,10 @@ Pendiente:
        imágenes y tarda minutos). `SAVAGEWIND_HIDDEN=1` corre sin ventana visible.
      - `SAVAGEWIND_SHADER_DUMP=1`: el código Maxwell de los shaders que no traducen, en `build/shaders/`.
      - `SAVAGEWIND_DEBUG_PASS_FROM=<n>`, `SAVAGEWIND_DEBUG_PASS_TO=<n>` y `SAVAGEWIND_DEBUG_MAIN_ONLY=1` (con el
-       frame de depuración, F9): guarda solo esos pases y solo el primer target de cada uno. Con
+       frame de depuración, F9 en modo desarrollador, `SAVAGEWIND_DEV=1`): guarda solo esos pases y solo el primer target de cada uno. Con
        `SAVAGEWIND_DEBUG_FRAMES=<n>`, n frames seguidos (`build/pass_<frame>_NNN.png`).
-     - F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente F12, para ver
-       parpadeos de un frame (el juego va más lento mientras graba).
+     - Ctrl+F12: guarda una imagen del juego de cada dos en `build/frames/rec_N.png` hasta el siguiente Ctrl+F12, para
+       ver parpadeos de un frame (el juego va más lento mientras graba).
      - `SAVAGEWIND_TRACE_TEX=<an>x<al>[,...]` o `all`: cada textura (por su memoria) guarda sus últimas escrituras
        (draws con el shader, el uniform buffer del VS y las texturas que muestrean; copias; subidas desde la memoria
        del juego). Al copiarse una a un buffer (la CPU la lee: una captura) se loguea su historia y la de sus
@@ -1526,6 +1646,12 @@ Pendiente:
        `SAVAGEWIND_DEBUG_TEXDUMP_LEVEL=<n>` el nivel (estirado al tamaño del 0) y `SAVAGEWIND_DEBUG_TEXDUMP_DRAW=<n>` el
        draw (numerado como en `[pick]`; cambia entre corridas) en vez del primero; `SAVAGEWIND_DEBUG_TEXDUMP_NTH=<n>`, el
        n-ésimo draw de ese shader en el frame (el cielo de BOTW: 1 es el del cubemap, 2 el de la vista).
+       Las texturas 3D se leen de la GPU tal cual (`build/gpu3d_<id>_<w>x<h>x<d>_f<formato>.raw`, texels en bruto: x,
+       luego y, luego z) y se comparan con lo subido (`SAVAGEWIND_DUMP_TEX3D=1`: `build/tex3d_*.raw`). El log también
+       trae las constantes del compilador (`vcb1` / `fcb1`, en hex). Así se encontró el cielo gris o negro de AMD en
+       Windows (#359): la tabla del cielo (256x32x16 RGBA16F, fs 3fe42f9951190955) subía bien, pero el driver de AMD
+       guardaba parte del borrado a cero que la precedía (40 % de la tabla mal); las imágenes 3D ya no se borran al
+       crearse (`SAVAGEWIND_VK_CLEAR_3D=1`: se borran como antes).
      - `SAVAGEWIND_LOG_FS_CB=<fs hash>:<k>:<primer float>:<cuántos>`: en cada frame, esos floats del uniform buffer `c[k]`
        del fragment shader (el `fcb<k>` del frame de depuración) en su primer draw; sigue un parámetro a lo largo de un
        recorrido con guion (así apareció la paleta de 60 s). En el frame de depuración, el log `[draw]` termina con
@@ -1573,6 +1699,53 @@ Pendiente:
 Se conserva todo lo genérico: el lifter AArch64 → C, el kernel HLE, IPC y servicios, el HLE de NVN
 con el backend Vulkan, el traductor de shaders Maxwell, ASTC, audio, la UI de ajustes y la
 compilación local con `zig cc`.
+
+## Heap invitado y memoria sparse de GPU
+
+En Windows, el juego pide un heap invitado de 3120 MiB. No se debe reducir a un límite estimado de VRAM: el código
+generado es código de CPU traducido, no un inventario estático de los recursos ni de las direcciones que leerán o
+escribirán los shaders. Limitar las páginas visibles a 1 GiB podría dejar lecturas sin datos o perder escrituras.
+
+La opción `sparse_heap` de `savagewind.ini` acepta `auto`, `on` y `off`. `auto` (por defecto) lo activa solo en una GPU
+integrada Intel cuya memoria compartida no llega a 6144 MiB (no cabe el heap entero más las texturas), y lo
+desactiva en las demás (#596, #619 y #695: las Intel con memoria de sobra fallaban en el código del juego con el
+heap sparse); el cambio se aplica al reiniciar. `SAVAGEWIND_VK_SPARSE_HEAP=1` fuerza
+la activación y cualquier otro valor explícito la desactiva. En GPUs compatibles, conserva el espacio de direcciones
+completo del heap y crea un buffer Vulkan sparse virtual de hasta 3328 MiB. Las páginas confirmadas del heap se
+exponen por ventanas de 1 MiB (alineación sparse de 64 KiB), mediante importación de la memoria host ya existente y
+enlaces sparse; no se copian las páginas a un pool de VRAM separado. En una Intel UHD, la memoria de GPU es memoria
+del sistema compartida. El tamaño virtual del buffer y los bytes enlazados no significan que exista esa cantidad de
+VRAM dedicada ni que el contador de memoria compartida de Windows aumente en la misma cantidad.
+
+En un inicio directo del juego en Windows, Vulkan inicializa la ventana y selecciona la GPU antes del arranque del
+juego. Así `auto` ya conoce el adaptador cuando `SetHeapSize` decide entre confirmar el heap de inmediato o dejar que
+sus páginas se confirmen al usarse; sin esa selección temprana, el modo `auto` podía elegir el camino eager antes de
+saber que la GPU era Intel integrada. Desde la pantalla de inicio, la ventana y Vulkan ya se inicializan antes de
+iniciar el juego.
+
+Las ventanas enlazadas quedan enlazadas hasta limpiar el backend: no hay política de desalojo ni recarga de páginas
+en este mecanismo. Solo se omite la validación de rango del sistema operativo cuando la tabla confirma que todas las
+ventanas del rango están enlazadas; los rangos no confirmados siguen el camino de compromiso y validación normal.
+Esta ruta evita repetir consultas caras de memoria sin cambiar el tamaño del heap ni asumir que cualquier rango es
+seguro.
+
+La prioridad Vulkan de memoria es independiente del heap sparse y está desactivada por defecto. Para probar la
+política de prioridad del driver en imágenes y en el heap denso importado, iniciar con
+`SAVAGEWIND_VK_MEMORY_PRIORITY=1`. Sin el flag, las imágenes usan el asignador normal de VMA y no se solicita
+prioridad para la memoria importada. `VK_EXT_memory_budget` permanece habilitada cuando existe: da información de
+presupuesto a VMA y se consulta para diagnosticar fallos de asignación; no habilita la política de prioridad.
+
+### Diagnóstico de rendimiento
+
+En las pruebas con BOTW 1.8.2 en una Intel UHD, la configuración aceptó el heap de 3120 MiB y llegó a gameplay.
+Con FSR 1 Ultra Performance la escena se renderizaba a 640x360 y se ampliaba a 1280x720. El log sin perfil de GPU
+se estabilizó aproximadamente en 22-25 FPS (con intervalos iniciales de 30 FPS). En esos intervalos de unos dos
+segundos, las estadísticas llegaron a alrededor de 130 000-150 000 draws, 650-750 MiB de cargas contabilizadas y
+900-1040 ms de esperas a la GPU. Son totales del intervalo, no valores por frame; las cargas contabilizadas tampoco
+son una medida directa del ancho de banda físico de la memoria. Cuando el juego ya estaba en la escena estable, las
+operaciones de importación y enlace sparse eran escasas o nulas aunque el FPS seguía bajo. Esto descarta el enlace
+sparse repetido como explicación suficiente del bajo rendimiento, pero no identifica por sí solo el cuello de
+botella entre trabajo de GPU, sincronización y trabajo del juego.
 
 ## Módulos en memoria
 
@@ -1721,21 +1894,52 @@ La 1.9.0 (2026-10-22, rama `game-1.9.0`; archivos del usuario en `extracted-1.9.
   La preparación acepta la carpeta 1.9.0 (versión "1.9.0", 39008+ ficheros) y rechaza `exefs` 1.9.0 con `romfs`
   1.8.2 y al revés.
 
+## NVIDIA DLSS (Video > Upscaler)
+
+Video > Upscaler: DLSS (`upscaler = dlss`; greyed where it can't run) renders the 3D scene smaller by the mode's factor
+and NVIDIA's DLSS Super Resolution builds the full-resolution image from it, with the world camera's depth, motion
+vectors, jitter and texture LOD bias (`runtime/nvn/vulkan/exec.c` `dlss_scene`). Windows and Linux x86-64, NVIDIA RTX
+graphics cards. Elsewhere, or when NGX can't make the feature, a settings file asking for it gets FSR 1.
+
+**No SDK.** Nothing of NVIDIA's SDK is compiled in, linked or shipped. `runtime/nvn/vulkan/dlss.c` finds the NVIDIA
+driver's NGX core (`_nvngx.dll`, through `HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore`), takes its Vulkan entry
+points with `GetProcAddress`, and declares the few NGX types, values and parameter names it uses from the SDK's
+documented interface. NGX's parameter object is a C++ class reached through its vtable (MSVC's layout: each group of
+overloads in reverse order); a set-then-get round trip checks the layout first, and DLSS stays off if it fails. NGX is
+loaded only when one of NVIDIA's DLLs is next to `savagewind.exe` (`nvngx_dlss.dll`; `nvngx_dlssg.dll` for frame
+generation, below). The setup page's Download NVIDIA DLSS (on PCs with an NVIDIA driver; `dlss_download = 1`, the default) and the game files page download them, with NVIDIA's
+`LICENSE.txt` as `NVIDIA-DLSS-LICENSE.txt`, from NVIDIA/DLSS on GitHub at release `v310.9.16` (`runtime/dlss_fetch.c`:
+WinHTTP; size and SHA-256 checked, written as `.part` and renamed only when both match). While it is missing on a PC
+with an NVIDIA driver, the menus' greyed DLSS points at Savage Wind Configuration.
+
+Linux x86-64 loads `libnvidia-ngx.so.1` with `dlopen`: the soname, then `/usr/lib` and `/usr/lib64`. NixOS is the
+extra path `/run/opengl-driver/lib`, tried before those two. It calls `NVSDK_NGX_VULKAN_Init` with `NVSDK_NGX_PathListInfo` aimed at the folder that holds
+`libnvidia-ngx-dlss.so.310.9.16`: the executable's folder when it is writable, otherwise the data folder. `wchar_t`
+paths are 32-bit. The parameter vtable is Itanium declaration order, including the two D3D pointer slots; one
+set-then-get round trip checks it, and a failure tries the same order without those slots, once. The download is the
+system's `curl`, with the same size and SHA-256 check. aarch64 is unchanged (no download). Frame generation's Linux
+library is not downloaded.
+
 ## FSR 3 upscaling: held back for now
 
 AMD FSR 3.1 upscaling (PRs #194 and #195: per-object motion vectors, the five quality modes plus Ultra Performance) is
 built in, but Video > Upscaler doesn't offer it yet (`fsr3_upscaler_enabled` in `runtime/nvn/output_scale.c`). On an
 RTX 3060 the thread that records each frame for Vulkan limits 1080p and 1440p, and the motion vectors and FSR 3 add
 about 1.1 ms there, so every FSR 3 mode ran slower than native at those sizes; only at 4K did Balanced and up gain.
-It comes back once the draw translation on that thread runs in parallel (worked on apart, branch `heap-vram`).
-Until then `SAVAGEWIND_FSR3=1` offers it for tests, and a settings file with `upscaler = fsr3` loads as AMD FSR 1 with
-the same quality mode. TAA (Video > Anti-aliasing) and frame generation stay available.
+It comes back with the redesign of the motion vectors planned for Alpha 6: recording them on the render thread costs
+1.2 ms a frame for 2969 draws, spread out (constant buffers 0.35, matching 0.24, frame start 0.16, program 0.15, per-draw
+setup 0.13, push 0.10), with no single defect. FSR itself costs next to nothing there (2026-11-09, 1440p Quality: 130 fps
+native, 104 with FSR 3, 130 with FSR 3 and `SAVAGEWIND_MVEC=0`). That work has to leave the render thread.
+Offered again since 2026-11-13: the vectors are worked out on a thread of their own (`runtime/nvn/vulkan/mvec.c`) and
+the shadow cascades follow the upscaler's factor (same PC, Savage preset, 1440p, FSR 3 Quality over native: Great
+Plateau 106 / 102, Kakariko 106 / 88, Korok Forest 67 / 40). `SAVAGEWIND_FSR3=0` hides FSR 3 and FSR 4 again; a
+settings file with `upscaler = fsr3` then loads as AMD FSR 1 with the same quality mode.
 
 ## Frame generation (AMD FSR 3)
 
-Video > Frame generation (AMD FSR 3) (Off by default; `frame_generation = 0|1`; `SAVAGEWIND_FG=0|1` overrides it in
-tests) makes a frame between each two the game draws, with the frame interpolation and optical flow of AMD's
-FidelityFX SDK 1.1.4 (MIT, `third_party/FidelityFX`, see its README). Windows and Linux (Vulkan); no row on macOS.
+Video > Frame generation: AMD FSR 3 (Off by default; `frame_generation = 0|1|2`, 2 being NVIDIA DLSS, next section;
+`SAVAGEWIND_FG=0|1|2` or `off|fsr3|dlss` overrides it in tests) makes a frame between each two the game draws, with
+the frame interpolation and optical flow of AMD's FidelityFX SDK 1.1.4 (MIT, `third_party/FidelityFX`, see its README). Windows and Linux (Vulkan); no row on macOS.
 
 **Driving the SDK.** The SDK's own path is its frame interpolation swapchain: it replaces `vkCreateSwapchainKHR`,
 `vkAcquireNextImageKHR` and `vkQueuePresentKHR`, wants a present queue and an acquire queue the game never touches,
@@ -1868,6 +2072,71 @@ frame's PSNR against each is 1.5-2.5 dB over theirs against each other, so it li
   measured: the added latency. The Linux build of the SDK's sources (`ffx_compat.h` has what glibc lacks) isn't
   tried yet.
 
+## Frame generation (NVIDIA DLSS)
+
+Video > Frame generation: NVIDIA DLSS (`frame_generation = 2`; greyed where it can't run) makes the frames between each
+two with NVIDIA's DLSS Frame Generation on GeForce RTX 40 and later (Windows; NVIDIA's `nvngx_dlssg.dll`, which the
+setup downloads: "No SDK" below). Elsewhere, or when NGX can't make the feature, the choice runs AMD FSR 3.
+
+**Multi frame generation.** Video > Frame generation multiplier (`frame_generation_multiplier = 2|3|4`;
+`SAVAGEWIND_FG_MULT` in tests): with DLSS, the frames on screen for each the game draws. 3x and 4x make two or three
+frames between each two, where NGX makes that many (its MultiFrameCountMax: GeForce RTX 50; values above it are greyed
+and the most it makes below the setting runs). FSR 3 is always 2x. `vk_dlssg_dispatch` evaluates once per frame
+(multiFrameIndex 1..n of multiFrameCount n) into its own image (`fg_image` 2..4), all in the frame's command buffer;
+`vk_fg_generate` hands them to `present_locked` in order. The present thread presents the first once it is drawn and
+the others and the game's frame k / (n + 1) of the game's frame time after it (`present_wait_turn`; n = 1 is the half
+frame above); up to n + 1 of a group wait their turn (`present_wait_room`, a present queue of 8), the swapchain has
+one image more for each frame DLSS can make, and the game is paced at 1 / (n + 1) of Video > Frame rate
+(`framepace_period_ns`, `g_fg_active` = n). `SAVAGEWIND_FG_SHOT_AT` saves `_gen`, `_gen2`, `_gen3`.
+
+**Driving it.** NVIDIA's recommended path is Streamline, which takes over the swapchain's present and needs Reflex.
+Savage Wind uses NGX's own frame generation feature instead, with the parameters NVIDIA's SDK documents for it:
+`runtime/nvn/vulkan/dlss.c` `vk_dlssg_dispatch` records the interpolation into the frame's command buffer, in place
+of FSR 3's (`exec.c` `vk_fg_generate`), and everything around it stays as above: the same inputs (the final image, the
+HUD-less copy, the world camera's depth and motion vectors with Link's box), the present thread's pacing of the pair,
+the frame rate at half. The feature is made at the first generated frame and again when the final image's size or
+format or the depth's size changes; switching to FSR 3 or Off frees it (about 0.5 GB at 4K), and FSR 3's contexts
+when switching to DLSS. The device gets what NGX asks for frame generation besides its general list
+(`VK_KHR_buffer_device_address` in place of the EXT one, and bufferDeviceAddress).
+
+**No SDK.** As for Super Resolution (NVIDIA DLSS above): nothing of NVIDIA's SDK is compiled in, linked or shipped.
+The setup downloads NVIDIA's `nvngx_dlssg.dll` with `nvngx_dlss.dll` (same release, size and SHA-256 checked).
+
+**The camera.** Besides the vectors, NGX takes the camera's matrices (clip to the previous frame's clip and back, view
+to clip and back), row-major for a row vector times the matrix (D3D's way, as Streamline's), and its position, axes,
+near / far and vertical field of view. Savage Wind's are OpenGL's (column vectors, y up, z -1..1 with depth (z / w + 1)
+/ 2): `vk_dlssg_dispatch` takes them to D3D's clip space (uv.y down, depth z / w) and transposes them.
+
+**Tests.** `SAVAGEWIND_DLSSG_MTX=col` hands the matrices over untransposed, `SAVAGEWIND_DLSSG_MVSIGN=<x>,<y>` multiplies the vectors' signs, `SAVAGEWIND_DLSSG_MV_TEST=1` clears the
+vectors and says the camera's motion isn't in them (NGX then takes it from depth and the matrices alone).
+`SAVAGEWIND_FG_SHOT_AT` and `SAVAGEWIND_GPUPROF_AT` ("frame generation: DLSS") as for FSR 3.
+
+**Measured** (2026-10-28, RTX 5060 Ti, hidden 3840x2160 window, the 3D scene at 2560x1440 (DLSS Super Resolution
+Quality, PR #111), frame rate 60: 30 drawn + 30 generated; Riverside Stable, turning the camera; NGX's DLSS Frame Generation 310.9.16):
+
+- GPU time per generated frame: DLSS 3.7-4.1 ms, FSR 3 (optical flow + interpolation) 4.7-4.9 ms.
+- The generated frames lie between the game's (PSNR against each 1.8-2.1 dB over theirs against each other; FSR 3
+  1.7). PSNR can't rank them: a plain 50/50 blend scores 6.0 dB. The fine detail (Laplacian energy against the two
+  game frames') tells a blend apart: 0.5 for a blend, FSR 3 1.0 (it warps one frame), DLSS 0.57 with the vectors as
+  they are and lower with them wrong (0.37 with y flipped, 0.30 with x flipped, 0.31 without vectors), so the signs
+  are right; the trunk edges in a turn are where they belong, single and clean, the texture softer than the game's.
+  Untransposed matrices gave 0.49 against 0.57 (single runs).
+- Multi frame generation, frame rate No limit (same scene; the [fg] and [present] lines):
+
+  | Multiplier | Drawn | Presented | DLSS frame generation GPU time per drawn frame |
+  |---|---|---|---|
+  | 2x | ~50 | 97-104 | 3.7-4.1 ms |
+  | 3x | ~43 | 125-133 | 6.7-6.9 ms |
+  | 4x | ~36 | 136-152 | 9.6-9.9 ms |
+
+  Each frame more costs about 3 ms here (NVIDIA's table has the later ones cheaper), so on this GPU 4x adds little to
+  3x. The presents come every 7.0-7.9 ms with a standard deviation of 0.6-1.0 ms. At 4x the three generated frames go
+  from the earlier game frame to the later one in order (PSNR against the earlier 24.9, 23.0, 21.9 dB; against the
+  later 21.9, 22.9, 24.8).
+- Not looked at yet: NVIDIA's debug views (they need NGX's development DLL), latency, Link running, and the frames on
+  a real display. On a PC where the NVIDIA app's DLSS override is on, NGX loads the app's DLL
+  (`C:\ProgramData\NVIDIA\NGX\models\dlssg`) instead of the one next to the game.
+
 ## Colour grading (Options > Colour)
 
 Options > Colour (the game's own Options screen; also the F1 menu's Video tab, section Colour) grades the 3D image:
@@ -1878,11 +2147,13 @@ and its intensity (0-100%). ini: `colour_exposure` (EV), `colour_contrast`, `col
 LUT folders and files), `exec.c` `scene_post` / `grade_lut` / `grade_wanted`, `shaders.c` `grade.frag`.
 
 **Where.** One fullscreen pass on the 3D scene at the scene -> final image composite (`scene_composite`), at the
-scene's own size and in its format (A2B10G10R10, linear light), before FSR 1's EASU / RCAS and CAS; the composite then
-samples the result (`scene_up`). The game draws its HUD after the composite, so the HUD keeps its colours (checked:
-the hearts' pixels are identical with every preset and LUT). Frame generation's HUD-less copy and its final image
-come after it, so real and generated frames are graded alike; HDR10's output pass (device.c `hdr_write`) converts the
-graded SDR image. With every setting neutral (or `SAVAGEWIND_SCENE_GRADE=0`) the pass doesn't run.
+scene's own size and in its format (A2B10G10R10, or RGBA16F with HDR, linear light), before FSR 1's EASU / RCAS and
+CAS; the composite then samples the result (`scene_up`). The game draws its HUD after the composite, so the HUD keeps
+its colours (checked: the hearts' pixels are identical with every preset and LUT). Frame generation's HUD-less copy
+and its final image come after it, so real and generated frames are graded alike. With HDR, the 3D scene's tonemap is
+the extended curve and the present reads the float picture instead of the clipped 8-bit copy (`docs/hdr.md`); the
+grade shader preserves values above 1.0, so the extended highlights survive it. With every setting neutral (or
+`SAVAGEWIND_SCENE_GRADE=0`) the pass doesn't run.
 
 **The pass.** In linear light: exposure x white balance as RGB gains (temperature moves red against blue by 0.3 x t,
 tint green by 0.2 x t, then normalised to the same Rec. 709 luma), saturation around luma. Then sRGB-encoded, as the

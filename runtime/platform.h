@@ -46,8 +46,20 @@ void plat_commit(uint64_t addr, uint64_t size);
 // Give the backing of [addr, addr+size) inside the guest window back to the OS (the guest unmapped it): the pages
 // read as zero if anything touches them again (Windows: committed again on the first access). The window stays claimed.
 void plat_decommit(uint64_t addr, uint64_t size);
+// The first run of committed memory at or after addr and before end: *a .. *e (false: none). For reading the game's
+// memory from a thread of ours without committing what the game never touched (runtime/rupees.c).
+bool plat_committed_range(uint64_t addr, uint64_t end, uint64_t *a, uint64_t *e);
 // In-place reboot: every page of [lo, hi) back to zero (and unbacked), the window still claimed.
 bool plat_reset_guest(uint64_t lo, uint64_t hi);
+// Vulkan sparse guest-heap backing: report committed 64 KiB pages in a reserved guest range.
+bool plat_guest_sparse_heap_enabled(void);
+#ifdef _WIN32
+uint64_t plat_guest_commit_generation(void);
+void plat_guest_sparse_heap_configure(bool auto_on);  // (auto_on: what sparse_heap = auto picks for this GPU)
+void plat_guest_sparse_heap_range(uint64_t base, uint64_t size);
+uint64_t plat_guest_sparse_heap_committed_word(uint64_t word);
+bool plat_guest_commit_sparse_range(uint64_t addr, uint64_t size);
+#endif
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };
 int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
 #define PLAT_PAGE 0x4000ull  // largest page size we deal with (macOS 16K; multiple of Windows' 4K)
@@ -87,6 +99,7 @@ uint64_t plat_thread_cpu_ns(void);
 // The calling thread allocates from a heap arena of its own from now on (the PS5 title heap: runtime/ps5/heap_arenas.c,
 // for threads that allocate heavily at the same time); nothing elsewhere (the system allocators have their own).
 void plat_thread_heap_own(void);
+void plat_thread_elevate(void);            // latency-critical thread (game main, render, recorder): favor P-cores on hybrid architectures
 int plat_cpu_count(void);       // logical processors this process may run on (its affinity, after plat_cpu_placement)
 void plat_cpu_placement(void);  // (game start) one logical processor per core where plat_one_per_core_default says
 // Whether the game runs on one logical processor per core when SAVAGEWIND_ONE_PER_CORE doesn't say (cores: physical
@@ -106,23 +119,42 @@ static inline bool plat_one_per_core_default(int cores, int logical) {
 // ---- process
 void plat_init(void);                                // first thing in main()
 bool plat_exe_path(char *buf, size_t size);
+const char *plat_log_path(void);  // the log file this run writes ("": stderr goes to a console, pipe or file)
 void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure
+// The same, keeping the exit status on Windows too (the new process's becomes this one's): only for restarts at
+// start-up, before a window or a lock is open, as the parent stays until the child ends there.
+void plat_exec_wait(char *const argv[]);
 #if defined(_WIN32) || defined(__linux__)
 void plat_terminate(void);  // end the process now, skipping DLL teardown (exit status 0)
 #endif
+// Windows: false turns off the accessibility shortcuts (Shift five times: Sticky Keys) where their feature is off,
+// true puts them back as they were (the game's window has the focus or not). Elsewhere nothing.
+void plat_accessibility_shortcuts(bool allow);
 
 // Child processes (game code generator and compiler, game-file setup). stdout + stderr go to log_path (NULL = /dev/null).
 typedef intptr_t PlatProc;  // 0 = failed to start
 PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log);
+// Another program on its own (Configuration opening SWMM+): not tied to this process - it keeps running after this one
+// ends (no kill-on-close job, its own session), its working folder its own. False: it couldn't be started.
+bool plat_start_program(const char *const argv[]);
 int plat_proc_wait(PlatProc p, bool block);  // exit code, or -1 while still running (block = false)
 void plat_proc_kill(PlatProc p);             // end it and what it started (then it's gone: no wait)
 bool plat_remove_tree(const char *dir);      // rm -rf
+// The file at path written out to the disk (fsync), through a descriptor of its own: the file may be renamed or deleted
+// meanwhile (Windows: the handle shares delete). False if it can't be opened or flushed.
+bool plat_file_flush(const char *path);
 #ifdef _WIN32
 #define PLAT_EXE_SUFFIX ".exe"
 #define PLAT_VENV_PYTHON "venv/Scripts/python.exe"  // relative to the venv's parent
 #else
 #define PLAT_EXE_SUFFIX ""
 #define PLAT_VENV_PYTHON "venv/bin/python"
+#endif
+
+#ifdef _WIN32
+// The display's peak luminance from the active Windows HDR calibration ICC profile (MHC2 tag, nits), 0 if unknown.
+// hwnd: the game window (SDL_PROP_WINDOW_WIN32_HWND_POINTER), may be NULL. profile: the applied ICC file name.
+int plat_hdr_peak_nits(void *hwnd, char *profile, size_t profile_size);
 #endif
 
 // ---- diagnostics

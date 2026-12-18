@@ -822,6 +822,11 @@ SDL_JoystickID *SDL_GetGamepads(int *count) {
     return ids;
 }
 void SDL_free(void *mem) { free(mem); }
+SDL_SensorID *SDL_GetSensors(int *count) { if (count) *count = 0; return NULL; }
+SDL_SensorType SDL_GetSensorTypeForID(SDL_SensorID sensor_id) { (void)sensor_id; return SDL_SENSOR_ACCEL; }
+SDL_Sensor *SDL_OpenSensor(SDL_SensorID sensor_id) { (void)sensor_id; return NULL; }
+void SDL_CloseSensor(SDL_Sensor *sensor) { (void)sensor; }
+const char *SDL_GetSensorName(SDL_Sensor *sensor) { (void)sensor; return ""; }
 // input.c holds the gamepad it opened until it handles the removal; SDL_GetGamepadID keeps naming it until then, and
 // its state reads as nothing pressed once it is gone (or another connection replaced it)
 static SDL_JoystickID g_open_id;
@@ -845,6 +850,24 @@ SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad) {
 SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID id) {
     return g_pad.present && id == g_pad.id ? SDL_GAMEPAD_TYPE_PS5 : SDL_GAMEPAD_TYPE_UNKNOWN;
 }
+uint16_t SDL_GetGamepadVendor(SDL_Gamepad *gamepad) { return gamepad ? 0x054c : 0; }  // Sony
+uint16_t SDL_GetGamepadProduct(SDL_Gamepad *gamepad) { return gamepad ? 0x0ce6 : 0; }  // DualSense
+const char *SDL_GetGamepadSteamHandle(SDL_Gamepad *gamepad) { (void)gamepad; return NULL; }
+uint16_t SDL_GetGamepadVendorForID(SDL_JoystickID id) {
+    return g_pad.present && id == g_pad.id ? 0x054c : 0;
+}
+uint16_t SDL_GetGamepadProductForID(SDL_JoystickID id) {
+    return g_pad.present && id == g_pad.id ? 0x0ce6 : 0;
+}
+const char *SDL_GetGamepadNameForID(SDL_JoystickID id) {
+    return g_pad.present && id == g_pad.id ? "DualSense Wireless Controller" : NULL;
+}
+bool SDL_HasGamepad(void) { return g_pad.present; }
+bool SDL_GetGamepadSensorData(SDL_Gamepad *gamepad, SDL_SensorType type, float *data, int num_values) {
+    (void)gamepad; (void)type; (void)data; (void)num_values;
+    return false;  // (input.c's motion events carry the sensors; motion.c only polls this as a fallback)
+}
+
 bool SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button) {
     return ours(gamepad) && (unsigned)button < SDL_GAMEPAD_BUTTON_COUNT && (g_pad.sdl_buttons >> button & 1);
 }

@@ -290,7 +290,7 @@ bool ps5_exefs_init(const char *directory, char *why, size_t why_size) {
     char id[65];
     if (valid) for (int i = 0; i < 32; i++) snprintf(id + i * 2, 3, "%02x", header[0x40 + i]);
     bool supported = false;
-#define CHECK_VERSION(version, build_id, ok, files) \
+#define CHECK_VERSION(version, build_id, ok, files, bytes) \
     if (valid && ok && !strcmp(version, "1.9.0") && !strncmp(id, build_id, 16)) supported = true;
     GAME_VERSIONS(CHECK_VERSION)
 #undef CHECK_VERSION

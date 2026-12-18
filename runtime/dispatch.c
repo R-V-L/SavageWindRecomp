@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "control_mem.h"
 #include "gamelib.h"
 #include "hle.h"
 #include "ipc.h"
@@ -135,18 +136,57 @@ GuestFn dispatch_lookup(uint64_t addr) {
     return NULL;
 }
 
+// The recompiled function a host address is in (the thread dump: runtime/sampler.c sampler_thread_where): an index of
+// every function's host address, sorted once. pc 0 only builds it. false: not in a recompiled function.
+typedef struct { uintptr_t host; uint64_t guest; } HostIndexEntry;
+static HostIndexEntry *host_index;
+static size_t host_count;
+static int host_fn_cmp(const void *a, const void *b) {
+    uintptr_t x = ((const HostIndexEntry *)a)->host, y = ((const HostIndexEntry *)b)->host;
+    return x < y ? -1 : x > y;
+}
+bool dispatch_host_fn(uintptr_t pc, uint64_t *guest, uintptr_t *off) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    if (!host_index) {
+        size_t n = 0;
+        for (int t = 0; t < ntables; t++) n += tables[t].count;
+        host_index = n ? malloc(n * sizeof *host_index) : NULL;
+        for (int t = 0; host_index && t < ntables; t++)
+            for (uint64_t k = 0; k < tables[t].count; k++)
+                host_index[host_count++] = (HostIndexEntry){(uintptr_t)tables[t].fns[k], tables[t].addrs[k]};
+        if (host_index) qsort(host_index, host_count, sizeof *host_index, host_fn_cmp);
+    }
+    pthread_mutex_unlock(&m);
+    if (!pc || !host_count || pc < host_index[0].host) return false;
+    size_t lo = 0, hi = host_count;
+    while (hi - lo > 1) {
+        size_t mid = (lo + hi) / 2;
+        if (host_index[mid].host <= pc) lo = mid;
+        else hi = mid;
+    }
+    if (pc - host_index[lo].host > (1u << 20)) return false;  // (past the last function: the runtime's own code)
+    *guest = host_index[lo].guest, *off = pc - host_index[lo].host;
+    return true;
+}
+
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
-static __thread struct { uint64_t addr; GuestFn fn; } dcache[DCACHE];
+typedef struct { uint64_t addr; GuestFn fn; } DEntry;
+static __thread DEntry dcache[DCACHE];
 
-static GuestFn dispatch_slow(Cpu *c) {
+// What a call to c->pc runs, found the slow way. *kind: 0 an ordinary function (cacheable), 1 a host function (HLE) with
+// a fixed target (every call still passes the unwind point), 2 not to be cached (an HLE stub without an implementation).
+static inline __attribute__((always_inline)) GuestFn dispatch_resolve(Cpu *c, int *kind) {
     uint64_t pc = c->pc;
+    *kind = 0;
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
-        rt_unwind_point();  // (HLE calls aren't cached below, so every one passes here: a reboot's safe point)
+        rt_unwind_point();  // (an HLE call is a reboot's safe point)
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
-            if (hle_slots[i].fn) return hle_slots[i].fn;
+            if (hle_slots[i].fn) { *kind = 1; return hle_slots[i].fn; }
             unimpl_pc = pc;
+            *kind = 2;
             return hle_unimplemented;
         }
     }
@@ -158,19 +198,76 @@ static GuestFn dispatch_slow(Cpu *c) {
         const char *s = loader_symbol_at(c->x[30], &off);
         FATAL("no function at %llx (lr=%llx %s+%llx)\n", pc, c->x[30], s ? s : "?", off);
     }
-    unsigned h = (unsigned)(pc >> 2) & (DCACHE - 1);
-    dcache[h].addr = pc;
-    dcache[h].fn = f;
+    return f;
+}
+
+static GuestFn dispatch_slow(Cpu *c) {
+    int kind;
+    GuestFn f = dispatch_resolve(c, &kind);
+    if (kind == 0) {  // (HLE calls aren't cached here, so every one passes the unwind point)
+        unsigned h = (unsigned)(c->pc >> 2) & (DCACHE - 1);
+        dcache[h].addr = c->pc;
+        dcache[h].fn = f;
+    }
     return f;
 }
 
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
-void rt_dispatch(Cpu *c) {
+// The two bodies are kept apart (cpuopts bit 1024, g_opt_dispatch_fast) so that one binary can measure the new one
+// against the old in the same session; rt_dispatch itself only chooses (a flag load and a jump, the same for both).
+static __attribute__((noinline)) void dispatch_old(Cpu *c) {
     KThread *t = c->thread;  // (a better thread waiting for this one's core gets it: kernel.c kernel_preempt)
     if (t && t->core_held >= 0 && __builtin_expect(g_core_best_wait[t->core_held].v < t->prio, 0)) kernel_preempt(t);
     unsigned h = (unsigned)(c->pc >> 2) & (DCACHE - 1);
     GuestFn f = dcache[h].addr == c->pc ? dcache[h].fn : dispatch_slow(c);
     __attribute__((musttail)) return f(c);
+}
+
+// The new body: the thread's table is found through its KThread (already read for the preemption check), not through
+// the thread-local storage (on Windows: the TLS index, the thread block's slot table, the slot, then the table),
+// holds host (HLE) targets too (the entry's address with bit 0 set; every call of one still passes the unwind point, which
+// only does something while g_rt_unwind is set: then the slow path takes it), and every path that is not a hit is out of
+// line, so that a hit needs no stack frame (the old body pushed 5 registers and took 0x40 bytes of stack before its first
+// compare). A Cpu without a thread (a host thread calling guest code) takes the old body.
+static __attribute__((noinline, cold)) void dispatch_fast_slow(Cpu *c) {
+    KThread *t = c->thread;
+    if (t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio) kernel_preempt(t);
+    uint64_t pc = c->pc;
+    DEntry *tab = (DEntry *)t->dcache;
+    if (!tab) tab = t->dcache = calloc(DCACHE, sizeof(DEntry));  // (NULL when out of memory: nothing is cached)
+    DEntry *e = tab ? &tab[(pc >> 2) & (DCACHE - 1)] : NULL;
+    if (e && e->addr == pc) __attribute__((musttail)) return e->fn(c);
+    if (e && e->addr == (pc | 1)) {  // (an HLE target)
+        rt_unwind_point();
+        __attribute__((musttail)) return e->fn(c);
+    }
+    int kind;
+    GuestFn f = dispatch_resolve(c, &kind);
+    if (e && kind <= 1 && !(pc & 1)) {  // (an odd pc is never cached: its address would read as an even pc's host tag)
+        e->addr = kind ? pc | 1 : pc;
+        e->fn = f;
+    }
+    __attribute__((musttail)) return f(c);
+}
+
+static __attribute__((noinline)) void dispatch_fast(Cpu *c) {
+    KThread *t = c->thread;
+    if (__builtin_expect(!t, 0)) __attribute__((musttail)) return dispatch_old(c);
+    if (__builtin_expect(t->core_held >= 0 && g_core_best_wait[t->core_held].v < t->prio, 0))
+        __attribute__((musttail)) return dispatch_fast_slow(c);
+    DEntry *tab = (DEntry *)t->dcache;
+    if (__builtin_expect(!tab, 0)) __attribute__((musttail)) return dispatch_fast_slow(c);
+    uint64_t pc = c->pc;
+    DEntry *e = &tab[(pc >> 2) & (DCACHE - 1)];
+    if (__builtin_expect(e->addr == pc, 1)) __attribute__((musttail)) return e->fn(c);
+    if (e->addr == (pc | 1) && !g_rt_unwind) __attribute__((musttail)) return e->fn(c);
+    __attribute__((musttail)) return dispatch_fast_slow(c);
+}
+
+volatile int g_opt_dispatch_fast;
+void rt_dispatch(Cpu *c) {
+    if (g_opt_dispatch_fast) __attribute__((musttail)) return dispatch_fast(c);
+    __attribute__((musttail)) return dispatch_old(c);
 }
 
 void guest_call(Cpu *c, uint64_t addr) {
@@ -268,12 +365,22 @@ static void log_guest_backtrace(const Cpu *c) {
     }
 }
 
+void (*rt_crash_note)(void);
+
+uint64_t rt_log_bytes;  // what rt_log has taken this run (rt.h RT_LOG_CAP)
+
+void rt_log_capped(void) {
+    fprintf(stderr, "[log] this log reached %llu MB: later lines are left out until the next start, crash reports "
+                    "still come through\n", (unsigned long long)(RT_LOG_CAP >> 20));
+}
+
 void rt_fatal_trace(void) {
 #ifdef __PROSPERO__
     ps5_log_fatal_mode();
 #endif
     LOG("host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
+    if (rt_crash_note) rt_crash_note();
     ipc_log_in_flight();
     Cpu *c = kernel_current_cpu();
     if (c) {
@@ -282,8 +389,35 @@ void rt_fatal_trace(void) {
             LOG("  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                 c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
         log_guest_backtrace(c);
+        // Who called: the frame records ([fp] the caller's fp, [fp + 8] its return address). And what the registers
+        // point at: an object's first word inside the game's modules is its vtable, which names its class. (A crash
+        // writing 0x8 after the game's allocator returned NULL, #363, showed only lr.)
+        fprintf(stderr, "guest frames:");
+        uint64_t fp = c->x[29];
+        for (int i = 0; i < 16 && fp; i++) {
+            uint64_t rec[2];
+            if ((fp & 7) || !control_mem_peek(fp, rec, sizeof rec)) break;
+            fprintf(stderr, " %llx", (unsigned long long)rec[1]);
+            if (rec[0] <= fp) break;
+            fp = rec[0];
+        }
+        fprintf(stderr, "\n");
+        for (int i = 0; i < 31; i++) {
+            uint64_t w;
+            if ((c->x[i] & 7) || !control_mem_peek(c->x[i], &w, sizeof w) || w < MAIN_BASE || w >= MAIN_BASE + 0x4000000)
+                continue;
+            fprintf(stderr, "  x%d -> %llx\n", i, (unsigned long long)w);
+        }
     }
     ipc_log_recent();
+    extern int fs_recent_files(const char **out, int max);  // runtime/services/fs.c
+    const char *files[8];
+    int nfiles = fs_recent_files(files, 8);
+    if (nfiles) fprintf(stderr, "last RomFS files read (newest last):\n");
+    for (int i = 0; i < nfiles; i++) fprintf(stderr, "  %s\n", files[i]);
+    extern const char *fs_damaged_note(void);  // runtime/services/fs.c (a known bad dump's file read just before)
+    const char *damaged = fs_damaged_note();
+    if (damaged) fprintf(stderr, "FATAL: %s\n", damaged);  // (the line plat_fatal_notice shows)
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
     signal(SIGABRT, SIG_DFL);

@@ -8,14 +8,23 @@
 #include "cpu.h"
 #include "platform.h"
 
-#ifdef __PROSPERO__
-#define LOG(...) ps5_logf(__VA_ARGS__)
-#define FATAL(...) (ps5_log_fatal_mode(), ps5_logf("FATAL: " __VA_ARGS__), rt_fatal_trace())
-#else
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // One line = one write. stderr is unbuffered (so nothing is lost in a crash), and fprintf on an unbuffered stream
 // writes every piece of the format on its own; on Windows that cost ~2 ms per piece, so the fps line stalled the
 // render thread for ~55 ms every interval. Format into a buffer first and write it once.
 #include <stdarg.h>
+#include <stdint.h>
+// The log stops taking these lines at RT_LOG_CAP bytes (#1533: a line repeated every frame filled a disk with a 112 GB
+// savagewind.log). What was written before stays, so the line that repeats is still there to read; crash reports are
+// written straight to stderr, not through here, and still reach the file. rt_log_bytes: runtime/dispatch.c.
+#ifndef RT_LOG_CAP
+#define RT_LOG_CAP (256ull << 20)
+#endif
+extern uint64_t rt_log_bytes;
+void rt_log_capped(void);
 static inline void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static inline void rt_log(const char *fmt, ...) {
     char buf[8192];
@@ -25,17 +34,25 @@ static inline void rt_log(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) return;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;  // (cut off, never longer than one line in practice)
+    uint64_t before = __atomic_fetch_add(&rt_log_bytes, (uint64_t)n, __ATOMIC_RELAXED);
+    if (before >= RT_LOG_CAP) return;
+    if (before + (uint64_t)n >= RT_LOG_CAP) { rt_log_capped(); return; }
     fwrite(buf, 1, (size_t)n, stderr);
 }
+#ifdef __PROSPERO__
+#define LOG(...) ps5_logf(__VA_ARGS__)
+#define FATAL(...) (ps5_log_fatal_mode(), ps5_logf("FATAL: " __VA_ARGS__), rt_fatal_trace())
+#else
 #define LOG(...) rt_log(__VA_ARGS__)
 #define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
 #endif
 
 // ---- address space layout (guest addresses == host addresses)
 // macOS reserves 0x2_0000_0000-0x70_0000_0000, and guest addresses must fit in 39 bits, so the
-// guest lives in a 12.5 GB window at 0x70_0000_0000 claimed at startup (see main.c).
+// guest lives in a 15.5 GB window at 0x70_0000_0000 claimed at startup (see main.c). It holds the heap at its largest
+// (game_memory_mb, HEAP_MAX below); only what the game maps in it is committed.
 #define GUEST_LO     0x7000000000ull
-#define GUEST_HI     0x7320000000ull
+#define GUEST_HI     0x73E0000000ull
 // The exefs modules (main, subsdk0..9, sdk) sit back to back from MAIN_BASE, main first, as tools/layout.py
 // places them; the game code library says where each one is (runtime/gamelib.h). Both bounds: tools/layout.py too.
 #define MAIN_BASE    0x7000000000ull
@@ -49,7 +66,12 @@ static inline void rt_log(const char *fmt, ...) {
 #define ALIAS_BASE   0x7100000000ull   // alias region (svcMapMemory targets)
 #define ALIAS_SIZE   0x0100000000ull
 #define HEAP_BASE    0x7240000000ull
-#define HEAP_MAX     0x00D0000000ull   // 3.25 GB
+// The heap's limit: 3.25 GB for the game's own 3120 MB heap, more with game_memory_mb (kernel_memory_setup, set once
+// at start, before the renderer sizes its view of the heap). At most HEAP_BASE + HEAP_MAX_LARGEST, inside GUEST_HI.
+#define HEAP_MAX_CONSOLE 0x00D0000000ull   // 3.25 GB
+#define HEAP_MAX_LARGEST 0x0190000000ull   // 6.25 GB: a 6144 MB heap and the same room the game's own has
+extern uint64_t g_heap_max;
+#define HEAP_MAX     g_heap_max
 
 // ---- loader.c
 typedef struct Module {
@@ -81,6 +103,7 @@ uint64_t hle_register(const char *name, HostFn fn);  // returns fake guest addre
 HostFn hle_lookup_impl(const char *name);
 void hle_override(uint64_t guest_addr, HostFn fn, const char *name);
 void rt_fatal_trace(void) __attribute__((noreturn));
+extern void (*rt_crash_note)(void);  // (set by the Vulkan recorder) what it was handing the driver, printed by rt_fatal_trace
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c
@@ -105,6 +128,11 @@ int rt_reboot_requested(void);
 extern volatile int g_rt_unwind;   // set while guest threads are being stopped (kernel.c)
 void rt_unwind_point(void);        // guest threads: unwind to thread_main if a reboot is stopping them
 
+// Live experiment switches of the guest's threads (cpuopts bits 1024 and 2048, nvn/vulkan/exec.c stage_cpu_publish):
+// plain variables, so that the paths they steer read no more than a load. Default off.
+extern volatile int g_opt_dispatch_fast;  // dispatch.c: the indirect-call dispatch with the per-thread table (dispatch_fast)
+extern volatile int g_opt_cb_unlink;      // nvn/cmdbuf.c: a command buffer leaves the registry in constant time
+
 // ---- ui (runtime/nvn/metal.m)
 int ui_run(void);  // window loop; returns the reboot kind requested (the window stays open)
 
@@ -123,3 +151,7 @@ ssize_t fs_romfs_pread(int image, void *dst, uint64_t n, uint64_t off);
 // The game's RomFS image, opened as the game's first read opens it (runtime/romfs_image.h); NULL when it can't be read
 typedef struct RomfsImage RomfsImage;
 RomfsImage *fs_game_romfs(void);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif

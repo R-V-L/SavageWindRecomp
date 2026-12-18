@@ -349,6 +349,15 @@ bool SDL_SetAudioStreamGetCallback(SDL_AudioStream *stream, SDL_AudioStreamCallb
     return true;
 }
 
+bool SDL_ClearAudioStream(SDL_AudioStream *stream) {
+    if (!stream) return false;
+    lock();
+    stream->head = stream->count = 0;
+    unlock();
+    return true;
+}
+bool SDL_FlushAudioStream(SDL_AudioStream *stream) { (void)stream; return true; }
+
 void SDL_DestroyAudioStream(SDL_AudioStream *stream) {
     if (!stream) return;
     lock();

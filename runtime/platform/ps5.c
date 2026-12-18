@@ -15,6 +15,7 @@
 #include <ps5platform/klog.h>
 
 #include "../platform.h"
+#include "../storage_ps5.h"
 
 
 #define CHUNK (1ull << 20)
@@ -334,4 +335,63 @@ void plat_proc_kill(PlatProc p) { (void)p; fprintf(stderr, "PS5: child processes
 bool plat_remove_tree(const char *dir) { (void)dir; return false; }
 const char *plat_symbol(uint64_t pc, uint64_t *offset) { (void)pc; (void)offset; return NULL; }
 void plat_print_backtrace(void) { ps5_logf("PS5: backtrace unavailable\n"); }
+
+// First contiguous backed run in [addr, end): lazily committed direct-memory chunks are 1 MiB and partial decommits
+// mark 4 KiB pages in guest_freed. Use the unit fast path when no page was decommitted (the heap's usual state).
+bool plat_committed_range(uint64_t addr, uint64_t end, uint64_t *a, uint64_t *e) {
+    if (addr >= end) return false;
+    if (addr < guest_lo) addr = guest_lo;
+    if (end > guest_hi) end = guest_hi;
+    if (!guest_lo || addr >= end) return false;
+    plat_guest_access_lock();
+    uint64_t run_a = 0, run_e = 0;
+    bool in_run = false, done = false;
+    for (uint64_t base = addr & ~(GUEST_UNIT - 1); base < end && !done; base += GUEST_UNIT) {
+        uint64_t from = base < addr ? addr : base;
+        uint64_t to = base + GUEST_UNIT < end ? base + GUEST_UNIT : end;
+        DirectUnit *u = &guest_units[(base - guest_lo) / GUEST_UNIT];
+        if (atomic_load_explicit(&u->state, memory_order_acquire) != 2) {
+            if (in_run) break;
+            continue;
+        }
+        uint64_t *freed = guest_freed[(base - guest_lo) / GUEST_UNIT];
+        bool any_freed = false;
+        for (unsigned i = 0; i < CHUNK / 4096 / 64; i++) any_freed |= freed[i] != 0;
+        if (!any_freed) {
+            if (!in_run) run_a = from, in_run = true;
+            run_e = to;
+            continue;
+        }
+        for (uint64_t at = from; at < to; at = (at & ~0xfffull) + 4096 < to ? (at & ~0xfffull) + 4096 : to) {
+            uint64_t page_base = at & ~0xfffull;
+            uint64_t page_end = page_base + 4096 < to ? page_base + 4096 : to;
+            unsigned page = (unsigned)((page_base - base) / 4096);
+            bool freebit = (freed[page / 64] >> (page % 64)) & 1;
+            if (!freebit) {
+                if (!in_run) run_a = at, in_run = true;
+                run_e = page_end;
+            } else if (in_run) {
+                done = true;
+                break;
+            }
+        }
+    }
+    plat_guest_access_unlock();
+    if (!in_run || run_e <= run_a) return false;
+    if (a) *a = run_a;
+    if (e) *e = run_e;
+    return true;
+}
+
+bool plat_guest_sparse_heap_enabled(void) { return false; }
+void plat_thread_elevate(void) {}
+void plat_accessibility_shortcuts(bool allow) { (void)allow; }
+
+// Save data lives under the storage broker on the PS5 (runtime/storage_ps5.c): flush through it.
+bool plat_file_flush(const char *path) {
+    int r = rt_storage_fsync(path);
+    if (r < 0) { errno = -r; return false; }
+    return true;
+}
+
 void plat_fatal_notice(void) {}

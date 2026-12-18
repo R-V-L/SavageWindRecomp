@@ -1,5 +1,8 @@
 // runtime/hle/wheel_zoom.c with no game: what counts as the scope or the map being open (a made-up ScreenMgr and
 // screens), and the pulses a wheel's notches turn into, frame by frame. make test-wheel-zoom
+#include <stdint.h>
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

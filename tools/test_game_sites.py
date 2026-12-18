@@ -85,7 +85,7 @@ def image(fn_at, data, got, callee, got_value, filler=0x40):
 def main():
     # ---- the lists agree
     h = open(os.path.join(ROOT, 'runtime', 'game_versions.h'), encoding='utf-8').read()
-    hv = re.findall(r'X\("([^"]*)", "([0-9a-f]*)", ([01]), \d+\)', h)  # (the RomFS file count is the setup's alone)
+    hv = re.findall(r'X\("([^"]*)", "([0-9a-f]*)", ([01]), \d+, \d+(?:ull)?\)', h)  # (the RomFS counts: the setup's alone)
     check(hv == [(v.name, v.build_id, str(int(v.supported))) for v in gs.VERSIONS],
           f'runtime/game_versions.h {hv} == game_sites.VERSIONS')
     names = {s.name for s in gs.SITES}
@@ -99,6 +99,9 @@ def main():
             check(names - gs.OPTIONAL <= listed <= names, f'{v.name}: KNOWN lists every site (optional ones may be left '
                   f'out): {names - gs.OPTIONAL - listed or listed - names}')
     check(gs.OPTIONAL <= names, f'optional sites are in SITES: {gs.OPTIONAL - names}')
+    header = open(os.path.join(ROOT, 'runtime', 'game_sites.h'), encoding='utf-8').read()
+    optional_runtime = set(re.findall(r'X\((\w+)\)', header.split('#define GAME_SITES_OPTIONAL(X)')[1].split('typedef struct')[0]))
+    check(optional_runtime <= gs.OPTIONAL, 'optional runtime helpers belong to optional pattern groups')
     check(all(gs.compile_pattern(p) for s in gs.SITES if s.pattern
               for p in ([q for q, _ in s.pattern] if isinstance(s.pattern, list) else [s.pattern])),
           'every pattern compiles')
@@ -169,7 +172,8 @@ def main():
         gs.SITES = saved
 
     # ---- versions
-    check(gs.supported_version('de0b6ac4efc1dda7f80f6d7598ec7a7d' + '0' * 32).name == '1.8.2', '1.8.2 by build id')
+    check(gs.supported_version('cd57b23fa4bbad65' + '0' * 48).name == '1.9.0', '1.9.0 by build id')
+    check(gs.supported_version('de0b6ac4efc1dda7f80f6d7598ec7a7d' + '0' * 32) is None, '1.8.2 is no longer known')
     check(gs.supported_version('ff' * 32) is None, 'an unknown build')
     try:
         gs.for_module(b.nso, BASE)
@@ -193,6 +197,48 @@ def main():
             check(False, f'{name}: mismatched opcode accepted')
         except AssertionError:
             check(True, f'{name}: mismatched opcode refused')
+    # The reveal hook must preserve the native button branch and reject a
+    # changed guard sequence; its own writes are limited to text objects.
+    reveal_words = [0x34000014, 0x395e2a69, 0x7100113f, 0x395e2668,
+                    0x7a400900, 0x1a9f17e8, 0x7100153f]
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<7I', *reveal_words)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['dialogue_reveal'](g, BASE)
+    check('if (!(uint32_t)c->x[20]) goto L_' in code, 'reveal preserves native input branch')
+    check('ST8(c->x[0] + 0x60, 2)' in code and 'ST8(other + 0x60, 2)' in code and
+          'ST8(d + 0x786' not in code, 'reveal changes text modes, not the conversation skip flag')
+    reveal_words[2] = NOP
+    g.nso.image = struct.pack('<7I', *reveal_words)
+    try:
+        patches.PATCHES['dialogue_reveal'](g, BASE)
+        check(False, 'reveal: changed native guards accepted')
+    except AssertionError:
+        check(True, 'reveal: changed native guards refused')
+    # The cooking assist keeps the game's own comparison when off, and must refuse anything but the b.gt it replaces
+    g = SimpleNamespace(base=BASE, nso=SimpleNamespace(image=struct.pack('<I', 0x5400010c)),
+                        lift=lambda _: SimpleNamespace(target=BASE + 0x100))
+    code = patches.PATCHES['cook_great_success'](g, BASE)
+    check('rt_cook_great_success() || COND_GT(c)' in code and 'goto L_7000000100;' in code,
+          'cooking: option or the game\'s own comparison, to the bonus')
+    g.nso.image = struct.pack('<I', 0x5400010d)  # b.ne
+    try:
+        patches.PATCHES['cook_great_success'](g, BASE)
+        check(False, 'cooking: a changed branch accepted')
+    except AssertionError:
+        check(True, 'cooking: a changed branch refused')
+    # Two sites at one address: their SHARED patch, never one silently in place of the other (the UI layouts and the
+    # quick replacement, 2026-11-27); any other pair stops the generator
+    for v, known in gs.KNOWN.items():
+        t = patches.table(known)
+        for names, fn in patches.SHARED.items():
+            addrs = {known[n] for n in names if n in known}
+            if len(addrs) == 1 and len(names & set(known)) == len(names):
+                check(t[addrs.pop()] is fn, f'{v}: {", ".join(sorted(names))} share one patch')
+    try:
+        patches.table({'ui_layout_pane': 0x1000, 'arrow_fall_gravity': 0x1000})
+        check(False, 'an unlisted shared address accepted')
+    except AssertionError:
+        check(True, 'an unlisted shared address refused')
     print(f'ok: {checks} checks')
 
 

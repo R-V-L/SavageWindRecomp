@@ -1,9 +1,10 @@
 // The start screen's background (splash.h). The player's own picture when there is one (rt_user_splash: splash.jpg /
-// splash.png in the data folder, decoded with stb_image), shown filling the window; else Savage Wind's own art, drawn
-// here: an old forest at a sunlit clearing, the icon's plain sword (docs/icon/icon.svg) in a mossy stone, the grass
+// splash.png in the data folder, decoded with stb_image), shown filling the window; else, on the boot picture only
+// (splash_load_boot), Savage Wind's own picture (docs/media/default_splash.jpg, shipped beside the executable as
+// default_splash.jpg); else, and always in Configuration, the art drawn here: an old forest at a sunlit clearing, the icon's plain sword (docs/icon/icon.svg) in a mossy stone, the grass
 // swaying, petals and fireflies. The menu sits on the left, so the clearing is on the right. The start screen lays its
 // dark banners over either, which keep its text readable.
-#ifdef __APPLE__
+#ifdef SW_METAL
 #import <Metal/Metal.h>
 #endif
 #include <algorithm>
@@ -20,7 +21,7 @@
 
 extern "C" {
 #include "paths.h"
-#ifdef __APPLE__
+#ifdef SW_METAL
 void *ui_metal_device(void);
 #else
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);  // runtime/nvn/vulkan/imgui_glue.cpp
@@ -29,27 +30,155 @@ void vk_imgui_texture_free(uint64_t tex);
 }
 
 // ------------------------------------------------------------------ the player's picture
+// splash.jpg / .png of the player's first; else, as Settings say (START_PICTURE_*), one of their own screenshots
+// (screenshots/ in the data folder: the photo mode's and the d-pad's, full size), or the picture of their latest save
+// (the game's own, 256x144: soft, filling the window). Picked once per run, so the start screen and the boot picture
+// after it show the same one. Nothing there: Savage Wind's art.
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <string>
+#include "settings.h"
+extern "C" const char *sp_session_save_dir(void);  // (services/save_profiles.h)
+
+static bool picture_ext(const char *n) {
+    const char *e = strrchr(n, '.');
+    return e && (!strcasecmp(e, ".png") || !strcasecmp(e, ".jpg") || !strcasecmp(e, ".jpeg"));
+}
+
+static std::string random_screenshot(void) {
+    std::vector<std::string> all;
+    if (DIR *d = opendir("screenshots")) {  // (the data folder is the working directory, runtime/paths.h)
+        while (struct dirent *e = readdir(d))
+            if (e->d_name[0] != '.' && picture_ext(e->d_name)) all.push_back(std::string("screenshots/") + e->d_name);
+        closedir(d);
+    }
+    if (all.empty()) return "";
+    srand((unsigned)time(NULL));
+    return all[(size_t)rand() % all.size()];
+}
+
+static void newest_caption(const std::string &dir, int depth, std::string &best, time_t &best_t) {
+    DIR *d = depth < 4 ? opendir(dir.c_str()) : NULL;
+    if (!d) return;
+    while (struct dirent *e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        std::string p = dir + "/" + e->d_name;
+        struct stat st;
+        if (stat(p.c_str(), &st)) continue;
+        if (S_ISDIR(st.st_mode)) newest_caption(p, depth + 1, best, best_t);
+        else if (!strcasecmp(e->d_name, "caption.jpg") && st.st_mtime > best_t) best = p, best_t = st.st_mtime;
+    }
+    closedir(d);
+}
+
+static bool pick_picture(char *out, size_t n) {
+    static std::string picked;
+    static bool done;
+    if (!done) {
+        done = true;
+        char own[1100];
+        if (rt_user_splash(own, sizeof own)) picked = own;
+        else if (g_settings.start_picture == START_PICTURE_SCREENSHOT) picked = random_screenshot();
+        else if (g_settings.start_picture == START_PICTURE_SAVE) {
+            const char *sd = sp_session_save_dir();
+            time_t t = 0;
+            newest_caption(sd && *sd ? sd : "save", 0, picked, t);
+        }
+    }
+    if (picked.empty()) return false;
+    snprintf(out, n, "%s", picked.c_str());
+    return true;
+}
 static ImTextureID g_tex;
 static int g_tex_w, g_tex_h;
-#ifdef __APPLE__
+static bool g_tex_default;  // g_tex is Savage Wind's own picture, not the player's
+#ifdef SW_METAL
 static id<MTLTexture> g_mtl_tex;  // (ImGui only holds the pointer)
 #endif
 
-void splash_load(void) {
+// A small picture 4x bigger, bilinear, then a box blur three times over (close to a gaussian): the save's 256x144 picture
+// fills the window soft instead of in blocks. NULL: no memory (the picture is shown as it is).
+static unsigned char *soften(const unsigned char *px, int *pw, int *ph) {
+    int w = *pw, h = *ph, W = w * 4, H = h * 4;
+    std::vector<float> a((size_t)W * H * 3), b(a.size());
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float fx = (x + 0.5f) / 4 - 0.5f, fy = (y + 0.5f) / 4 - 0.5f;
+            int x0 = fx < 0 ? 0 : (int)fx, y0 = fy < 0 ? 0 : (int)fy;
+            int x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+            float tx = fx - x0 < 0 ? 0 : fx - x0, ty = fy - y0 < 0 ? 0 : fy - y0;
+            for (int c = 0; c < 3; c++) {
+                float p00 = px[(y0 * w + x0) * 4 + c], p10 = px[(y0 * w + x1) * 4 + c];
+                float p01 = px[(y1 * w + x0) * 4 + c], p11 = px[(y1 * w + x1) * 4 + c];
+                a[((size_t)y * W + x) * 3 + c] = (p00 * (1 - tx) + p10 * tx) * (1 - ty) + (p01 * (1 - tx) + p11 * tx) * ty;
+            }
+        }
+    const int r = 6;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < H; y++)  // across
+            for (int c = 0; c < 3; c++) {
+                float sum = 0;
+                for (int k = -r; k <= r; k++) sum += a[((size_t)y * W + std::min(std::max(k, 0), W - 1)) * 3 + c];
+                for (int x = 0; x < W; x++) {
+                    b[((size_t)y * W + x) * 3 + c] = sum / (2 * r + 1);
+                    int out = std::max(x - r, 0), in = std::min(x + r + 1, W - 1);
+                    sum += a[((size_t)y * W + in) * 3 + c] - a[((size_t)y * W + out) * 3 + c];
+                }
+            }
+        for (int x = 0; x < W; x++)  // down
+            for (int c = 0; c < 3; c++) {
+                float sum = 0;
+                for (int k = -r; k <= r; k++) sum += b[((size_t)std::min(std::max(k, 0), H - 1) * W + x) * 3 + c];
+                for (int y = 0; y < H; y++) {
+                    a[((size_t)y * W + x) * 3 + c] = sum / (2 * r + 1);
+                    int out = std::max(y - r, 0), in = std::min(y + r + 1, H - 1);
+                    sum += b[((size_t)in * W + x) * 3 + c] - b[((size_t)out * W + x) * 3 + c];
+                }
+            }
+    }
+    unsigned char *o = (unsigned char *)malloc((size_t)W * H * 4);
+    if (!o) return NULL;
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        for (int c = 0; c < 3; c++) o[i * 4 + c] = (unsigned char)std::min(std::max(a[i * 3 + c] + 0.5f, 0.0f), 255.0f);
+        o[i * 4 + 3] = 255;
+    }
+    *pw = W, *ph = H;
+    return o;
+}
+
+// Savage Wind's own picture (when the player has none, or theirs can't be read)
+static bool default_picture(char *out, size_t n) {
+    return rt_resource("default_splash.jpg", "docs/media/default_splash.jpg", out, n);
+}
+
+static void load(bool own_default) {
     splash_unload();
     char path[1100];
-    if (!rt_user_splash(path, sizeof path)) return;
+    bool user = pick_picture(path, sizeof path);
+    if (!user && (!own_default || !default_picture(path, sizeof path))) return;
     int w, h;
-    if (!rt_image_info(path, &w, &h) || w <= 0 || h <= 0 || w > 8192 || h > 8192) {
-        fprintf(stderr, "[splash] %s: not a JPEG / PNG up to 8192x8192, using the default art\n", path);
-        return;
+    unsigned char *px = NULL;
+    for (;;) {
+        if (!rt_image_info(path, &w, &h) || w <= 0 || h <= 0 || w > 8192 || h > 8192)
+            fprintf(stderr, "[splash] %s: not a JPEG / PNG up to 8192x8192\n", path);
+        else if (!(px = rt_image_rgba(path, &w, &h)))
+            fprintf(stderr, "[splash] %s: %s\n", path, rt_image_error());
+        if (px || !user || !own_default || !default_picture(path, sizeof path)) break;
+        user = false;  // (the player's picture failed: Savage Wind's own instead)
     }
-    unsigned char *px = rt_image_rgba(path, &w, &h);
     if (!px) {
-        fprintf(stderr, "[splash] %s: %s, using the default art\n", path, rt_image_error());
+        fprintf(stderr, "[splash] using the drawn art\n");
         return;
     }
-#ifdef __APPLE__
+    unsigned char *soft = w < 640 ? soften(px, &w, &h) : NULL;
+    if (soft) {
+        rt_image_free(px);
+        px = soft;
+    }
+#ifdef SW_METAL
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                    width:w height:h mipmapped:NO];
@@ -61,22 +190,28 @@ void splash_load(void) {
 #else
     g_tex = (ImTextureID)vk_imgui_texture_rgba(px, w, h);
 #endif
-    rt_image_free(px);
+    if (soft) free(px);
+    else rt_image_free(px);
     if (g_tex) g_tex_w = w, g_tex_h = h;
-    fprintf(stderr, "[splash] %s (%dx%d)%s\n", path, w, h, g_tex ? "" : ": no texture, using the default art");
+    g_tex_default = g_tex && !user;
+    fprintf(stderr, "[splash] %s (%dx%d)%s\n", path, w, h, g_tex ? "" : ": no texture, using the drawn art");
 }
+
+void splash_load(void) { load(false); }
+void splash_load_boot(void) { load(true); }
 
 void splash_unload(void) {
     if (!g_tex) return;
-#ifdef __APPLE__
+#ifdef SW_METAL
     g_mtl_tex = nil;
 #else
     vk_imgui_texture_free((uint64_t)g_tex);
 #endif
     g_tex = 0;
+    g_tex_default = false;
 }
 
-bool splash_is_user(void) { return g_tex != 0; }
+bool splash_is_user(void) { return g_tex != 0 && !g_tex_default; }
 
 // ------------------------------------------------------------------ drawing helpers
 static ImU32 rgba(uint32_t rgb, float a = 1) {
@@ -386,6 +521,30 @@ static void forest_art(ImDrawList *dl, ImVec2 sz, float t) {
     dl->AddRectFilledMultiColor(ImVec2(0, H * 0.82f), sz, z, z, v, v);
 }
 
+// Configuration's Home banner (launcher.mm): the same art (or picture) in a rectangle with rounded corners - drawn at the
+// shape of a wide window, its clearing with the sword at the rectangle's middle height, clipped, then moved into place
+void splash_draw_rect(ImDrawList *dl, ImVec2 pos, ImVec2 size, float t, float rounding, ImU32 behind) {
+    ImVec2 virt(size.x, size.x * 9 / 16);
+    float oy = size.y * 0.5f - virt.y * 0.62f;
+    oy = oy > 0 ? 0 : oy < size.y - virt.y ? size.y - virt.y : oy;
+    dl->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    int v0 = dl->VtxBuffer.Size;
+    if (!g_tex) forest_art(dl, virt, t);
+    else {  // (the player's picture fills it, cropped to its shape)
+        float ia = (float)g_tex_w / g_tex_h, da = size.x / size.y;
+        ImVec2 uv0(0, 0), uv1(1, 1);
+        if (ia > da) uv0.x = (1 - da / ia) * 0.5f, uv1.x = 1 - uv0.x;
+        else uv0.y = (1 - ia / da) * 0.5f, uv1.y = 1 - uv0.y;
+        dl->AddImage(g_tex, ImVec2(0, -oy), ImVec2(size.x, size.y - oy), uv0, uv1);
+    }
+    for (int i = v0; i < dl->VtxBuffer.Size; i++) dl->VtxBuffer[i].pos.x += pos.x, dl->VtxBuffer[i].pos.y += pos.y + oy;
+    if (rounding > 0)  // (the corners: a ring in the colour behind it, over the square corners)
+        dl->AddRect(ImVec2(pos.x - rounding * 0.5f, pos.y - rounding * 0.5f),
+                    ImVec2(pos.x + size.x + rounding * 0.5f, pos.y + size.y + rounding * 0.5f), behind, rounding * 1.5f, 0,
+                    rounding);
+    dl->PopClipRect();
+}
+
 void splash_draw(ImDrawList *dl, ImVec2 sz, float t) {
     if (!g_tex) { forest_art(dl, sz, t); return; }
     // the picture fills the window (cropped to its shape, centred)
@@ -394,5 +553,6 @@ void splash_draw(ImDrawList *dl, ImVec2 sz, float t) {
     if (ia > da) uv0.x = (1 - da / ia) * 0.5f, uv1.x = 1 - uv0.x;
     else uv0.y = (1 - ia / da) * 0.5f, uv1.y = 1 - uv0.y;
     dl->AddImage(g_tex, ImVec2(0, 0), sz, uv0, uv1);
-    dl->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(4, 8, 20, 56));  // (a touch darker: the text stays the brightest)
+    if (!g_tex_default)  // (a touch darker: the text stays the brightest; Savage Wind's own is darkened already)
+        dl->AddRectFilled(ImVec2(0, 0), sz, IM_COL32(4, 8, 20, 56));
 }

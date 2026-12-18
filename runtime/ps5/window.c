@@ -191,6 +191,10 @@ SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *window) {
 const SDL_DisplayMode *SDL_GetWindowFullscreenMode(SDL_Window *window) { return window ? &g_mode : NULL; }
 // HDR selection is explicit on PS5; there is no SDL desktop HDR state.
 SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *window) { return window ? 1 : 0; }
+bool SDL_ShowWindow(SDL_Window *window) { return window != NULL; }
+void SDL_PumpEvents(void) {}
+const char *SDL_GetCurrentVideoDriver(void) { return "prospero"; }
+
 bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool default_value) {
     (void)props; (void)name;
     return default_value;
@@ -352,6 +356,16 @@ void winsize_name(WinSize s, const char *native, char *buf, int n) {
     else snprintf(buf, (size_t)n, "%d x %d", s.w, s.h);
 }
 bool winsize_virtual(int *w, int *h) { (void)w; (void)h; return false; }
+void winsize_config_mode(bool on) { (void)on; }
+bool winsize_config_active(void) { return false; }
+void winsize_config_size(unsigned display, int *w, int *h, int *min_w, int *min_h) {
+    (void)display;
+    WinSize s = display_size();
+    if (w) *w = s.w ? s.w : 1920;
+    if (h) *h = s.h ? s.h : 1080;
+    if (min_w) *min_w = 1280;
+    if (min_h) *min_h = 720;
+}
 void winsize_refresh(void *sdl_window) { (void)sdl_window; }
 void winsize_apply(void *sdl_window) {
     (void)sdl_window;

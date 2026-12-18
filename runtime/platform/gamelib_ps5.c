@@ -89,6 +89,7 @@ bool gamelib_present(const char *game_dir) { (void)game_dir; return tables.nmodu
 bool gamelib_present(const char *game_dir) { (void)game_dir; return game_module_count != 0; }
 #endif
 bool gamelib_compat(void) { return false; }
+void gamelib_sync(void) {}
 const char *gamelib_id(void) { return GAMELIB_ID; }
 const char *gamelib_cpu_problem(void) { return NULL; } // PS5 is the fixed x86-64-v3 target.
 bool gamelib_other_cpu(const char *game_dir) { (void)game_dir; return false; }

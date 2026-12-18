@@ -4,13 +4,18 @@
 #include <stdlib.h>
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
+const char *rt_data_root(void) { return ""; }
 
 const TextLanguage g_text_languages[] = {{"Auto", NULL, NULL}};
 const VoiceLanguage g_voice_languages[] = {{"Auto", NULL}};
 const int g_ntext_languages = 1, g_nvoice_languages = 1;
 int input_pad_family(void) { return 0; }
 bool fsr3_upscaler_enabled(void) { return false; }
-const char *rt_data_root(void) { return ""; }
+float winsize_refresh_rate(void) { return 0; }
+bool framepace_dialogue_ui(void) { return false; }  // (act_poll's conversation check)
+bool input_cam_live(void) { return false; }
+bool rtr_supported(void) { return false; }  // (settings.c: the ray-traced graphics presets are offered with it)
 
 int main(int argc, char **argv) {
     assert(argc == 4 || argc == 5);

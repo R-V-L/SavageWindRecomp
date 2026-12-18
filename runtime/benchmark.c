@@ -1,660 +1,935 @@
-// The built-in benchmark (runtime/benchmark.h). The route, in the time since the game was reached (the presents'
-// clock, so the same at any frame rate):
-//   title screen: A pressed once a second (the title's "press a button", then Continue: the first entry) until it
-//   loads, and B instead of A every 4 s after the first 4 (the "Downloaded DLC" page the game opens over the title
-//   menu while DLC is installed closes on B, not A; B on the menu itself only goes back a step); in the game: 20 s
-//   for the world to settle (streaming, the first pipelines), then 60 s measured with the
-//   camera turning: 5 s still, 20 s right, 3 s up, 3 s down, 20 s left, 9 s still. Link stays where the warp puts
-//   him (runtime/services/test_warp.c "plateau"), so nothing the player has done changes the route.
-// What is measured is each presented frame of those 60 s (runtime/frametime.c): its length, the render thread's and
-// the guest threads' CPU time, its GPU time, and the cause of each hitch; and each present to the display
-// (vulkan/device.c: the game's frames and, with frame generation, the generated ones): the presented frame rate and
-// the intervals between presents (when they were handed to the display), and the frame generator's GPU time.
-// After the summary is written, 10 s of fast motion that is not measured, for frame generation's artifacts: Link runs
-// forward (left stick up) while the camera turns right at full speed (1-5 s), then left (5-9 s); with frame
-// generation on, 8 pairs of generated and real frames are captured there, one every 30 game frames from 1.5 s
-// (vulkan/device.c fg_capture_poll: screenshots/fg-<time>-<nn>-gen.png / -real.png). Then the game closes.
-// benchmark.txt may set the run's internal resolution: a line "internal = 1080p" (or 1440p, 2160p ...), applied in
-// memory when the settling starts (internal_apply); the summary gives the internal size either way.
+// Built-in fixed-view performance benchmark (runtime/benchmark.h, runtime/ui/benchmark_ui.mm).
 #include "benchmark.h"
 
-#include <dirent.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
-#include "framepace.h"
-#include "nvn/output_scale.h"
-#include "paths.h"
-#include "platform.h"
-#include "rt.h"
-#include "settings.h"
-#include "window_size.h"
-#ifdef __PROSPERO__
-#include "ps5/dynamic_resolution.h"
-#include "storage_ps5.h"
-#include <ps5platform/heap.h>
-#include <ps5platform/kernel.h>
-#include "nvn/vulkan/vk.h"
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
 #endif
 
-#define S 1000000000ull
-enum { WARMUP_S = 20, ROUTE_S = 60, PAN_S = 10, TITLE_TIMEOUT_S = 240, MAX_FRAMES = 16384 };
+static const BenchRouteInfo k_routes[BENCH_ROUTE_COUNT] = {
+    {"plateau",  "Great Plateau",    -1041.6f, 250.2f,  1812.1f, 150.0,  -3.0, 10.0f, false},
+    {"kakariko", "Kakariko Village",  1811.7f, 218.5f,   982.6f, 180.0, -10.0, 10.0f, false},
+    {"field",    "Hyrule Field",       384.8f, 121.7f,  1035.6f, 180.0,  -3.0, 10.0f, false},
+    {"rito",     "Rito Village",     -3610.0f, 300.0f, -1730.0f, 180.0,  -8.0, 10.0f, true},
+    {"castle",   "Hyrule Castle",     -254.0f, 260.0f,  -400.0f, 180.0,   0.0, 10.0f, true},
+    {"hateno",   "Hateno Village",    3437.5f, 235.9f,  2101.5f,  90.0,  -8.0, 10.0f, false},
+    {"korok",    "Korok Forest",       462.6f, 249.6f, -2110.1f,   0.0,  -8.0, 10.0f, false},
+};
 
-static int g_on = -1;
-static int g_internal_h;  // benchmark.txt "internal = <height>p": the 3D scene's height for this run (0: the settings')
-static unsigned g_soak_minutes;
-static bool g_save_check;
-static int g_menu_at;  // (route seconds; 0: never)
-static uint64_t g_soak_frames, g_soak_on_time, g_soak_hitches, g_soak_next;
-#ifdef __PROSPERO__
-static int g_gpu_load_ms;
-#endif
-bool benchmark_on(void) {
-    if (g_on < 0) {
-        struct stat st;
-        g_on = rt_data_stat("benchmark.txt", &st) == 0;
-        if (g_on) LOG("[bench] benchmark.txt: the built-in benchmark runs (Great Plateau camera route, %d s measured), "
-                      "then the game closes\n", ROUTE_S);
-    }
-    return g_on;
+int bench_route_count(void) { return BENCH_ROUTE_COUNT; }
+
+const BenchRouteInfo *bench_route_info(int i) {
+    return (i >= 0 && i < BENCH_ROUTE_COUNT) ? &k_routes[i] : NULL;
 }
 
-// ---- files in the data root (the PS5's through the storage broker)
-static void make_dirs(const char *path) {  // every directory of path's parent
-    char p[512];
-    snprintf(p, sizeof p, "%s", path);
-    char *slash = strrchr(p, '/');
-    if (!slash) return;
-    *slash = 0;
-#ifdef __PROSPERO__
-    rt_storage_mkdirs(p);
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t va = *(const uint32_t *)a, vb = *(const uint32_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static double sorted_percentile_ms(const uint32_t *s, uint32_t n, double p) {
+    if (!n) return 0.0;
+    double idx = p * (double)(n - 1);
+    uint32_t lo = (uint32_t)idx, hi = lo + 1 < n ? lo + 1 : lo;
+    double frac = idx - (double)lo;
+    return ((double)s[lo] * (1.0 - frac) + (double)s[hi] * frac) / 1000.0;
+}
+
+static double top_tail_fps(const uint32_t *s, uint32_t n, double frac) {
+    if (!n) return 0.0;
+    uint32_t k = (uint32_t)ceil((double)n * frac);
+    if (k < 1) k = 1;
+    if (k > n) k = n;
+    uint64_t sum = 0;
+    for (uint32_t i = n - k; i < n; i++) sum += s[i];
+    double mean_ms = (double)sum / ((double)k * 1000.0);
+    return mean_ms > 0.0 ? 1000.0 / mean_ms : 0.0;
+}
+
+void bench_compute_stats(const uint32_t *frame_us, uint32_t count, double duration_s, BenchRouteStats *out) {
+    if (!out) return;
+    char saved_id[32], saved_name[64];
+    memcpy(saved_id, out->id, sizeof saved_id);
+    memcpy(saved_name, out->name, sizeof saved_name);
+    float vram = out->vram_peak_mb, ram = out->ram_peak_mb;
+    float gload = out->gpu_load_avg, gtemp = out->gpu_temp_peak, gclk = out->gpu_clock_avg;
+    memset(out, 0, sizeof *out);
+    memcpy(out->id, saved_id, sizeof out->id);
+    memcpy(out->name, saved_name, sizeof out->name);
+    out->vram_peak_mb = vram;
+    out->ram_peak_mb = ram;
+    out->gpu_load_avg = gload;
+    out->gpu_temp_peak = gtemp;
+    out->gpu_clock_avg = gclk;
+
+    if (!frame_us || count == 0) {
+        out->failed = true;
+        snprintf(out->fail_reason, sizeof out->fail_reason, "No frames recorded");
+        return;
+    }
+    uint32_t *s = (uint32_t *)malloc((size_t)count * sizeof *s);
+    if (!s) {
+        out->failed = true;
+        snprintf(out->fail_reason, sizeof out->fail_reason, "Out of memory");
+        return;
+    }
+    uint64_t sum_us = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        s[i] = frame_us[i];
+        sum_us += frame_us[i];
+    }
+    qsort(s, count, sizeof *s, cmp_u32);
+
+    out->valid = true;
+    out->frames = count;
+    double elapsed_s = duration_s > 0.0 ? duration_s : (double)sum_us / 1000000.0;
+    out->duration_s = elapsed_s;
+    out->avg_ms = (double)sum_us / ((double)count * 1000.0);
+    out->avg_fps = elapsed_s > 0.0 ? (double)count / elapsed_s : (out->avg_ms > 0.0 ? 1000.0 / out->avg_ms : 0.0);
+    out->min_ms = (double)s[0] / 1000.0;
+    out->max_ms = (double)s[count - 1] / 1000.0;
+    out->median_ms = sorted_percentile_ms(s, count, 0.50);
+    out->p95_ms = sorted_percentile_ms(s, count, 0.95);
+    out->p99_ms = sorted_percentile_ms(s, count, 0.99);
+    out->low_1pct_fps = top_tail_fps(s, count, 0.01);
+    out->low_01pct_fps = top_tail_fps(s, count, 0.001);
+
+    uint32_t hitches = 0;
+    double thresh = out->median_ms * 2.0;
+    if (thresh < 33.333) thresh = 33.333;
+    for (uint32_t i = 0; i < count; i++) {
+        double ms = (double)frame_us[i] / 1000.0;
+        if (ms > thresh) hitches++;
+        if (ms < 8.333) out->hist[0]++;
+        else if (ms < 16.667) out->hist[1]++;
+        else if (ms <= 33.333) out->hist[2]++;
+        else out->hist[3]++;
+    }
+    out->hitches = hitches;
+    free(s);
+
+    // Downsample raw frame times into BENCH_SPARK_LEN buckets keeping the bucket max so spikes stay visible.
+    int nbins = count < BENCH_SPARK_LEN ? (int)count : BENCH_SPARK_LEN;
+    out->spark_n = nbins;
+    for (int b = 0; b < nbins; b++) {
+        uint32_t start = (uint32_t)(((uint64_t)b * count) / (uint64_t)nbins);
+        uint32_t end = (uint32_t)(((uint64_t)(b + 1) * count) / (uint64_t)nbins);
+        if (end <= start) end = start + 1;
+        uint32_t peak = 0;
+        for (uint32_t j = start; j < end && j < count; j++)
+            if (frame_us[j] > peak) peak = frame_us[j];
+        out->spark_ms[b] = (float)peak / 1000.0f;
+    }
+}
+
+static size_t appendf(char *buf, size_t cap, size_t off, const char *fmt, ...) {
+    if (!buf || off >= cap) return off;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + off, cap - off, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return off;
+    size_t add = (size_t)n;
+    return off + add < cap ? off + add : cap - 1;
+}
+
+size_t bench_format_markdown(const BenchSnapshot *snap, char *buf, size_t n) {
+    if (!snap || !buf || !n) return 0;
+    buf[0] = 0;
+    size_t o = 0;
+    o = appendf(buf, n, o, "## Savage Wind Benchmark\n\n");
+    if (snap->gpu_name[0]) o = appendf(buf, n, o, "- **GPU**: %s\n", snap->gpu_name);
+    if (snap->cpu_name[0]) o = appendf(buf, n, o, "- **CPU**: %s\n", snap->cpu_name);
+    if (snap->width > 0 && snap->height > 0) o = appendf(buf, n, o, "- **Resolution**: %d x %d\n", snap->width, snap->height);
+    if (snap->settings_summary[0]) o = appendf(buf, n, o, "- **Settings**: %s%s\n", snap->settings_summary,
+                                               snap->cfg.camera_pan ? " | Camera sweep: On" : "");
+    o = appendf(buf, n, o, "\n| Route | Avg FPS | 1%% Low | 0.1%% Low | Avg ms | p99 ms | Max ms | Hitches | VRAM MB |\n");
+    o = appendf(buf, n, o, "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    for (int i = 0; i < snap->nresults && i < BENCH_MAX_RESULTS; i++) {
+        const BenchRouteStats *r = &snap->results[i];
+        if (!r->valid) {
+            o = appendf(buf, n, o, "| %s | FAILED | - | - | - | - | - | - | - |\n", r->name[0] ? r->name : r->id);
+            continue;
+        }
+        char vram[24] = "-";
+        if (r->vram_peak_mb > 0) snprintf(vram, sizeof vram, "%.0f", r->vram_peak_mb);
+        o = appendf(buf, n, o, "| %s | %.1f | %.1f | %.1f | %.2f | %.2f | %.1f | %u | %s |\n",
+                    r->name, r->avg_fps, r->low_1pct_fps, r->low_01pct_fps, r->avg_ms, r->p99_ms, r->max_ms, r->hitches, vram);
+    }
+    if (snap->overall.valid) {
+        const BenchRouteStats *r = &snap->overall;
+        char vram[24] = "-";
+        if (r->vram_peak_mb > 0) snprintf(vram, sizeof vram, "%.0f", r->vram_peak_mb);
+        o = appendf(buf, n, o, "| **Overall** | **%.1f** | **%.1f** | **%.1f** | **%.2f** | **%.2f** | **%.1f** | **%u** | **%s** |\n",
+                    r->avg_fps, r->low_1pct_fps, r->low_01pct_fps, r->avg_ms, r->p99_ms, r->max_ms, r->hitches, vram);
+        if (r->frames > 0) {
+            double inv = 100.0 / (double)r->frames;
+            o = appendf(buf, n, o,
+                        "\n- **Frame-time distribution**: `<8.3ms`: %.1f%% | `8.3-16.7ms`: %.1f%% | `16.7-33.3ms`: %.1f%% | `>33.3ms`: %.1f%%\n",
+                        r->hist[0] * inv, r->hist[1] * inv, r->hist[2] * inv, r->hist[3] * inv);
+        }
+        if (r->gpu_load_avg > 0.0f || r->gpu_temp_peak > 0.0f || r->gpu_clock_avg > 0.0f) {
+            o = appendf(buf, n, o, "- **GPU telemetry**: load %.0f%% | peak temp %.0f C | avg clock %.0f MHz\n",
+                        r->gpu_load_avg, r->gpu_temp_peak, r->gpu_clock_avg);
+        }
+    }
+    return o;
+}
+
+#ifndef BENCH_STATS_ONLY
+#include <pthread.h>
+#include "achievements.h"
+#include "control.h"
+#include "framepace.h"
+#include "hle.h"
+#include "nvn/output_scale.h"
+#include "paths.h"
+#include "perfmon.h"
+#include "rt.h"
+#include "settings.h"
+
+extern bool control_fly_set(bool want);
+extern bool control_look_start(bool use_yaw, double yaw, bool use_pitch, double pitch, int settle);
+extern bool control_look_active(void);
+extern bool control_cell_camera_angles(double eye[3], double target[3], double *yaw, double *pitch);
+extern float test_warp_hour(bool *held);
+extern void test_warp_set_hour(float hour);
+extern void test_warp_hold_hour(float hour);
+extern void menu_open_page(int id);
+#ifndef SW_METAL
+extern void renderer_get_scale(float *sx, float *sy);
+#endif
+#endif
+
+static void make_dir(const char *p) {
+#ifdef _WIN32
+    _mkdir(p);
 #else
-    for (char *q = p + 1; *q; q++)
-        if (*q == '/') { *q = 0; mkdir(p, 0755); *q = '/'; }
     mkdir(p, 0755);
 #endif
 }
 
-static bool write_file(const char *path, const void *data, size_t n) {
-    make_dirs(path);
-#ifdef __PROSPERO__
-    return rt_storage_replace(path, data, n) == 0;
+static void csv_escape(FILE *f, const char *s) {
+    fputc('"', f);
+    for (; s && *s; s++) {
+        if (*s == '"') fputc('"', f);
+        fputc(*s, f);
+    }
+    fputc('"', f);
+}
+
+bool bench_save_csv(const BenchSnapshot *snap, char *out_path, size_t out_path_n) {
+    if (!snap || !snap->has_results) return false;
+#ifdef BENCH_STATS_ONLY
+    const char *root = ".";
 #else
-    FILE *f = fopen(path, "wb");
-    bool ok = f && fwrite(data, 1, n, f) == n;
-    if (f && fclose(f)) ok = false;
-    return ok;
+    const char *root = rt_data_root();
+    if (!root || !root[0]) root = ".";
 #endif
-}
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/benchmarks", root);
+    make_dir(dir);
 
-static void append_line(const char *path, const char *line) {
-    make_dirs(path);
-#ifdef __PROSPERO__
-    uint64_t size = 0;
-    if (rt_storage_stat(path, &size) != 0) rt_storage_replace(path, line, strlen(line));
-    else rt_storage_append(path, line, strlen(line));
-#else
-    FILE *f = fopen(path, "ab");
-    if (f) { fputs(line, f); fclose(f); }
-#endif
-}
-
-static char *read_file(const char *path, size_t *n) {
-    FILE *f = rt_data_fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *d = size >= 0 ? malloc((size_t)size + 1) : NULL;
-    if (d && fread(d, 1, (size_t)size, f) != (size_t)size) { free(d); d = NULL; }
-    fclose(f);
-    if (d) d[size] = 0, *n = (size_t)size;
-    return d;
-}
-
-// benchmark.txt may hold "internal = <height>p": choose the configured upscaler's mode giving that height at the
-// output size, in memory only. Anything else in the file is ignored.
-static void internal_apply(void) {
-    size_t n = 0;
-    char *t = read_file("benchmark.txt", &n);
-    const char *line = t ? strstr(t, "internal") : NULL;
-    int want = 0;
-    if (line) sscanf(line, "internal = %dp", &want);
-    unsigned minutes = 0;
-    line = t ? strstr(t, "soak") : NULL;
-    if (line && sscanf(line, "soak = %u", &minutes) == 1 && minutes > 0 && minutes <= 1440)
-        g_soak_minutes = minutes;
-    if (g_soak_minutes) LOG("[bench] soak = %u minutes\n", g_soak_minutes);
-    int save_check = 0;
-    line = t ? strstr(t, "save_check") : NULL;
-    if (line && sscanf(line, "save_check = %d", &save_check) == 1) g_save_check = save_check == 1;
-    // menu_at = N: + pressed N s into the measured route (the inventory: its item icons load, for the HD pack's checks)
-    line = t ? strstr(t, "menu_at") : NULL;
-    if (line && sscanf(line, "menu_at = %d", &g_menu_at) == 1 && g_menu_at > 0)
-        LOG("[bench] menu_at = %d s: + opens the menu then\n", g_menu_at);
-    else g_menu_at = 0;
-#ifdef __PROSPERO__
-    int load = 0;
-    line = t ? strstr(t, "gpu_load") : NULL;
-    if (line && sscanf(line, "gpu_load = %d", &load) == 1 && load > 0) g_gpu_load_ms = load;
-    LOG("[bench] gpu_load = %d ms for the first 20 s of the measured route\n", g_gpu_load_ms);
-#endif
-    free(t);
-    if (want <= 0) return;
-    WinSize out = winsize_effective(g_settings.fullscreen);
-    double f = out.h > 0 ? (double)out.h / want : 0;
-    if (g_settings.upscaler == UPSCALE_OFF && (f <= 0.99 || f >= 1.01)) {
-        LOG("[bench] internal = %dp: upscaler is off; the settings' kept\n", want);
-        return;
-    }
-    if (f > 0.99 && f < 1.01) {
-        if (g_settings.upscaler != UPSCALE_OFF) g_settings.upscale_quality = UPQ_COUNT;
-    } else {
-        int q = -1;
-        for (int i = 0; i < UPQ_COUNT; i++)
-            if (fabs(upscale_mode_factor(i) - f) < 0.01 * f) q = i;
-        if (q < 0) {
-            LOG("[bench] internal = %dp: no upscaler mode gives that at the %dx%d output; the settings' kept\n", want,
-                out.w, out.h);
-            return;
-        }
-        g_settings.upscale_quality = q;
-    }
-    g_internal_h = want;
-    LOG("[bench] internal = %dp: upscaler %s for this run\n", want,
-        g_settings.upscaler == UPSCALE_OFF ? "off" : g_settings.upscaler == UPSCALE_FSR3 ? "FSR 3" :
-        g_settings.upscaler == UPSCALE_FSR1 ? "FSR 1" : "other");
-}
-
-// The 3D scene's size now (output_scale.c: the game's 1600x900 scene targets at its scale)
-static void internal_size(int *w, int *h) {
-#ifdef __PROSPERO__
-    unsigned dw = 0, dh = 0;
-    dynamic_resolution_size(&dw, &dh);
-    if (dw && dh) { *w = (int)dw; *h = (int)dh; return; }
-#endif
-    WinSize out = winsize_effective(g_settings.fullscreen);
-    OutScale os;
-    output_scale(out.w, out.h, g_settings.wide_view, &os);
-    *w = (int)lround(1600 * os.scene_sx), *h = (int)lround(900 * os.scene_sy);
-}
-
-// ---- the saves: a copy, so that the warp and any autosave never touch the player's
-static int copy_tree(const char *src, const char *dst, int *saves) {
-    char host[1024];
-    if (!rt_data_path(src, host, sizeof host)) return -1;
-    DIR *d = opendir(host);
-    if (!d) return -1;
-    int files = 0;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        char s[512], t[512];
-        snprintf(s, sizeof s, "%s/%s", src, e->d_name);
-        snprintf(t, sizeof t, "%s/%s", dst, e->d_name);
-        struct stat st;
-        if (rt_data_stat(s, &st)) continue;
-        if (S_ISDIR(st.st_mode)) { int k = copy_tree(s, t, saves); if (k > 0) files += k; continue; }
-        size_t n = 0;
-        char *data = read_file(s, &n);
-        if (data && write_file(t, data, n)) files++;
-        else LOG("[bench] cannot copy %s\n", s);
-        if (!strcmp(e->d_name, "game_data.sav")) (*saves)++;
-        free(data);
-    }
-    closedir(d);
-    return files;
-}
-
-static const char *g_save_copy;
-static bool g_no_save;
-const char *benchmark_save_dir(void) {
-    if (!benchmark_on()) return NULL;
-    static bool done;
-    if (!done) {
-        done = true;
-#ifdef __PROSPERO__
-        rt_storage_remove_tree("benchmark/save");
-#else
-        plat_remove_tree("benchmark/save");
-#endif
-        int saves = 0, files = copy_tree("save", "benchmark/save", &saves);
-        LOG("[bench] the saves copied to benchmark/save: %d files, %d with a game_data.sav\n", files < 0 ? 0 : files, saves);
-        if (!saves) g_no_save = true;
-        g_save_copy = "benchmark/save";
-    }
-    return g_save_copy;
-}
-
-// ---- the route
-enum { B_TITLE_WAIT, B_TITLE, B_LOADING, B_WARMUP, B_ROUTE, B_PAN, B_DONE };
-static const char *const state_names[] = {"waiting for the title screen", "title screen", "loading", "settling",
-                                          "route", "fast motion (not measured: frame generation's captures)", "done"};
-static int g_state;
-static uint64_t g_t0, g_state_t;  // when the benchmark began, when its state did
-
-static void finish(const char *failure);
-
-static void set_state(int s, uint64_t now) {
-    g_state = s, g_state_t = now;
-    LOG("[bench] %.1f s: %s\n", (now - g_t0) / 1e9, state_names[s]);
-    if (s == B_WARMUP) internal_apply();
-}
-
-bool benchmark_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    if (!benchmark_on()) return false;
-    uint64_t now = plat_now_ns();
-    if (!g_t0) g_t0 = g_state_t = now;
-    *buttons = 0, *lx = *ly = *rx = *ry = 0;
-    bool title = framepace_title_ui(), loading = framepace_loading_ui();
-    static uint64_t away;  // since when the title screen has been gone
-    switch (g_state) {
-    case B_TITLE_WAIT:
-        if (g_no_save) finish("no save to continue (the benchmark continues the latest save)");
-        else if (title) set_state(B_TITLE, now);
-        else if (now - g_t0 > TITLE_TIMEOUT_S * S) finish("the title screen never came");
-        break;
-    case B_TITLE: {  // A for 150 ms once a second: the title's prompt, then Continue; from 4 s on, B every 4 s
-        uint64_t t = now - g_state_t;
-        if (t % S < S * 15 / 100) *buttons = t >= 4 * S && t % (4 * S) < S ? 2 : 1;  // (bits 0: A, 1: B, hle/input.c)
-        if (loading) { set_state(B_LOADING, now); break; }
-        if (!title) {
-            if (!away) away = now;
-            if (now - away > 5 * S) set_state(B_WARMUP, now);  // (in the game without a loading screen)
-        } else away = 0;
-        if (now - g_state_t > TITLE_TIMEOUT_S * S) finish("Continue did not load the game");
-        break;
-    }
-    case B_LOADING:
-        if (!loading && !title) {
-            if (!away) away = now;
-            if (now - away > 2 * S) set_state(B_WARMUP, now);
-        } else away = 0;
-        if (now - g_state_t > TITLE_TIMEOUT_S * S) finish("the game did not finish loading");
-        break;
-    case B_WARMUP:
-        if (now - g_state_t > WARMUP_S * S) set_state(B_ROUTE, now);
-        break;
-    case B_ROUTE: {
-        double t = (now - g_state_t) / 1e9;
-        if (g_soak_minutes) t = fmod(t, ROUTE_S);
-        if (t >= 5 && t < 25) *rx = 32767;
-        else if (t >= 25 && t < 28) *ry = 32767;
-        else if (t >= 28 && t < 31) *ry = -32767;
-        else if (t >= 31 && t < 51) *rx = -32767;
-        // + opens the menu on its last tab; L 1.5 s later moves one tab left (from System, the inventory)
-        if (g_menu_at && t >= g_menu_at && t < g_menu_at + 0.15) *buttons = 1u << 10;  // (bit 10: +, runtime/hle/input.c)
-        if (g_menu_at && t >= g_menu_at + 1.5 && t < g_menu_at + 1.65) *buttons = 1u << 6;  // (bit 6: L)
-        break;
-    }
-    case B_PAN: {  // Link runs forward while the camera turns at full speed
-        double t = (now - g_state_t) / 1e9;
-        if (t >= 1 && t < 9) *ly = 32767;
-        if (t >= 1 && t < 5) *rx = 32767;
-        else if (t >= 5 && t < 9) *rx = -32767;
-        break;
-    }
-    default: break;
-    }
-    return true;
-}
-
-// ---- what was measured
-static float g_dt[MAX_FRAMES], g_render[MAX_FRAMES], g_guest[MAX_FRAMES], g_gpu[MAX_FRAMES];
-static int g_n, g_ngpu, g_on_time;
-static uint64_t g_first_frame;
-static struct { char name[48]; int n; } g_causes[16];
-static int g_ncauses, g_hitches;
-#ifdef __PROSPERO__
-static struct { int w, h; uint64_t ns; } g_sizes[32];
-static int g_nsizes;
-static double g_size_w_ns, g_size_h_ns;
-static uint64_t g_size_ns;
-
-int benchmark_gpu_load(void) {
-    if (__atomic_load_n(&g_on, __ATOMIC_RELAXED) != 1 ||
-        __atomic_load_n(&g_state, __ATOMIC_RELAXED) != B_ROUTE) return 0;
-    uint64_t start = __atomic_load_n(&g_state_t, __ATOMIC_RELAXED), now = plat_now_ns();
-    return now >= start && now - start < 20 * S ? g_gpu_load_ms : 0;
-}
-#endif
-
-static void soak_report(uint64_t elapsed, bool final) {
-    char line[512];
-#ifdef __PROSPERO__
-    struct ps5_heap_stats heap = {0};
-    ps5_heap_stats(&heap);
-    size_t flex_free = 0, flex_total = 0, direct_largest = 0;
-    int flex_rc = sceKernelAvailableFlexibleMemorySize(&flex_free);
-    int config_rc = sceKernelConfiguredFlexibleMemorySize(&flex_total);
-    int64_t direct_total = sceKernelGetDirectMemorySize(), direct_start = 0;
-    int direct_rc = sceKernelAvailableDirectMemorySize(0, direct_total, PS5_KERNEL_DIRECT_ALIGNMENT,
-                                                        &direct_start, &direct_largest);
-    VmaTotalStatistics stats = {0};
-    if (g_vk.vma) vmaCalculateStatistics(g_vk.vma, &stats);
-    snprintf(line, sizeof line,
-             "soak %s seconds=%.1f frames=%llu on_time=%llu hitches=%llu heap_mapped=%llu "
-             "flex_free=%llu flex_total=%llu flex_rc=%d config_rc=%d direct_largest=%llu direct_total=%lld "
-             "direct_rc=%d gpu_vma_allocation=%llu gpu_vma_block=%llu\n",
-             final ? "final" : "sample", elapsed / 1e9, (unsigned long long)g_soak_frames,
-             (unsigned long long)g_soak_on_time, (unsigned long long)g_soak_hitches,
-             (unsigned long long)heap.mapped_bytes, (unsigned long long)flex_free,
-             (unsigned long long)flex_total, flex_rc, config_rc, (unsigned long long)direct_largest,
-             (long long)direct_total, direct_rc,
-             (unsigned long long)stats.total.statistics.allocationBytes,
-             (unsigned long long)stats.total.statistics.blockBytes);
-#else
-    snprintf(line, sizeof line, "soak %s seconds=%.1f frames=%llu on_time=%llu hitches=%llu memory=unavailable\n",
-             final ? "final" : "sample", elapsed / 1e9, (unsigned long long)g_soak_frames,
-             (unsigned long long)g_soak_on_time, (unsigned long long)g_soak_hitches);
-#endif
-    LOG("[bench] %s", line);
-    append_line("benchmark/soak.txt", line);
-}
-
-void benchmark_frame(uint64_t frame, uint64_t dt_ns, uint64_t render_ns, uint64_t guest_ns, const char *hitch) {
-    if (g_on != 1) return;
-    if (g_state == B_PAN && plat_now_ns() - g_state_t >= PAN_S * S) {
-        LOG("[bench] fast motion done: the game closes\n");
-        fflush(stderr);
-        exit(0);
-    }
-    if (g_state != B_ROUTE) return;
-    uint64_t elapsed = plat_now_ns() - g_state_t;
-    if (g_soak_minutes) {
-        if (!g_soak_next) g_soak_next = 300 * S;
-        if (elapsed >= g_soak_next) {
-            soak_report(elapsed, false);
-            do g_soak_next += 300 * S; while (elapsed >= g_soak_next);
-        }
-        if (elapsed >= (uint64_t)g_soak_minutes * 60 * S) {
-            soak_report(elapsed, true);
-            finish(NULL);
-            return;
-        }
-        g_soak_frames++;
-        g_soak_on_time += dt_ns <= framepace_period_ns() + framepace_period_ns() / 20;
-        g_soak_hitches += hitch != NULL;
-    } else if (elapsed >= ROUTE_S * S) { finish(NULL); return; }
-    if (!g_n) g_first_frame = frame;
-    if (g_n == MAX_FRAMES || (g_soak_minutes && elapsed >= ROUTE_S * S)) return;
-    uint64_t period = framepace_period_ns();
-    g_dt[g_n] = (float)(dt_ns / 1e6), g_render[g_n] = (float)(render_ns / 1e6), g_guest[g_n] = (float)(guest_ns / 1e6);
-#ifdef __PROSPERO__
-    int iw, ih;
-    internal_size(&iw, &ih);
-    int si = 0;
-    while (si < g_nsizes && (g_sizes[si].w != iw || g_sizes[si].h != ih)) si++;
-    if (si == g_nsizes && g_nsizes < 32) {
-        g_sizes[si].w = iw; g_sizes[si].h = ih; g_nsizes++;
-    }
-    if (si < 32) g_sizes[si].ns += dt_ns;
-    g_size_w_ns += (double)iw * dt_ns; g_size_h_ns += (double)ih * dt_ns; g_size_ns += dt_ns;
-#endif
-    g_on_time += dt_ns <= period + period / 20;
-    g_n++;
-    if (!hitch) return;
-    g_hitches++;
-    char name[48];
-    size_t k = strcspn(hitch, "(:");  // ("shader compile (render thread, ...)" -> "shader compile")
-    snprintf(name, sizeof name, "%.*s", (int)(k && hitch[k - 1] == ' ' ? k - 1 : k), hitch);
-    int i = 0;
-    while (i < g_ncauses && strcmp(g_causes[i].name, name)) i++;
-    if (i == g_ncauses && g_ncauses < 16) snprintf(g_causes[g_ncauses++].name, sizeof g_causes[0].name, "%s", name);
-    if (i < 16) g_causes[i].n++;
-}
-
-void benchmark_gpu(uint64_t frame, uint64_t ns) {
-    if (g_on != 1 || !g_n || frame < g_first_frame || g_ngpu == MAX_FRAMES) return;
-    if (g_soak_minutes && frame - g_first_frame >= (uint64_t)g_n) return;
-    g_gpu[g_ngpu++] = (float)(ns / 1e6);
-}
-
-bool benchmark_fg_capture(int *count, int *every) {
-#ifdef __PROSPERO__
-    static bool load_asked;
-    if (!load_asked && benchmark_gpu_load()) {
-        unsigned w = 0, h = 0;
-        dynamic_resolution_size(&w, &h);
-        if (w && h == 720) {
-            load_asked = true;
-            *count = 1, *every = 1;
-            LOG("[bench] capturing a generated/real pair at %ux%u during gpu_load (capture stalls the GPU)\n", w, h);
-            return true;
-        }
-    }
-#endif
-    static bool asked;
-    if (g_on != 1 || asked || __atomic_load_n(&g_state, __ATOMIC_RELAXED) != B_PAN ||
-        plat_now_ns() - g_state_t < S * 3 / 2)
-        return false;
-    asked = true;
-    *count = 8, *every = 30;
-    return true;
-}
-
-// ---- presents: their times (the present thread writes, finish reads up to the count it publishes) and frame
-// generation's GPU time (the render thread)
-enum { MAX_PRESENTS = 2 * MAX_FRAMES };
-static uint64_t g_present_t[MAX_PRESENTS];
-static int g_npresents, g_npresents_gen;  // (g_npresents: release / acquire)
-static float g_fg_gpu[MAX_FRAMES];
-static int g_nfg;
-
-static bool measuring(void) {
-    if (__atomic_load_n(&g_on, __ATOMIC_RELAXED) != 1 ||
-        __atomic_load_n(&g_state, __ATOMIC_RELAXED) != B_ROUTE) return false;
-    return !g_soak_minutes || plat_now_ns() - __atomic_load_n(&g_state_t, __ATOMIC_RELAXED) < ROUTE_S * S;
-}
-
-void benchmark_present(bool generated) {
-    if (!measuring()) return;
-    int n = __atomic_load_n(&g_npresents, __ATOMIC_RELAXED);
-    if (n == MAX_PRESENTS) return;
-    g_present_t[n] = plat_now_ns();
-    g_npresents_gen += generated;
-    __atomic_store_n(&g_npresents, n + 1, __ATOMIC_RELEASE);
-}
-
-void benchmark_fg_gpu(uint64_t ns) {
-    if (!measuring() || g_nfg == MAX_FRAMES) return;
-    g_fg_gpu[g_nfg++] = (float)(ns / 1e6);
-}
-
-// the render thread's CPU in the presents (device.c present_locked) and in frame generation's recording
-static double g_present_cpu, g_fg_cpu;
-static int g_ncpu, g_nfg_frames;
-void benchmark_render_cpu(uint64_t present_ns, uint64_t fg_ns, bool fg) {
-    if (!measuring()) return;
-    g_present_cpu += present_ns / 1e6, g_fg_cpu += fg_ns / 1e6, g_ncpu++, g_nfg_frames += fg;
-}
-
-int benchmark_segment(void) {
-    if (!measuring()) return -1;
-    double t = (plat_now_ns() - __atomic_load_n(&g_state_t, __ATOMIC_RELAXED)) / 1e9;
-    if (g_soak_minutes) t = fmod(t, ROUTE_S);
-    return t >= 5 && t < 51;  // (benchmark_input: right 5-25 s, up / down 25-31, left 31-51)
-}
-double benchmark_route_seconds(void) {
-    if (__atomic_load_n(&g_on, __ATOMIC_RELAXED) != 1 ||
-        __atomic_load_n(&g_state, __ATOMIC_RELAXED) != B_ROUTE) return -1;
-    uint64_t start = __atomic_load_n(&g_state_t, __ATOMIC_RELAXED), now = plat_now_ns();
-    return now >= start ? (now - start) / 1e9 : -1;
-}
-int benchmark_route_frame(void) {
-    return __atomic_load_n(&g_state, __ATOMIC_RELAXED) == B_ROUTE ? __atomic_load_n(&g_n, __ATOMIC_RELAXED) : -1;
-}
-
-
-static void (*g_extra)(char *out, size_t n);
-void benchmark_extra(void (*lines)(char *out, size_t n)) { g_extra = lines; }
-
-static int cmp_float(const void *a, const void *b) {
-    float x = *(const float *)a, y = *(const float *)b;
-    return x < y ? -1 : x > y;
-}
-typedef struct { double mean, p50, p95, p99, max; } Dist;
-static Dist dist(const float *v, int n) {
-    Dist d = {0};
-    if (n <= 0) return d;
-    float *s = malloc(sizeof *s * (size_t)n);
-    memcpy(s, v, sizeof *s * (size_t)n);
-    qsort(s, (size_t)n, sizeof *s, cmp_float);
-    double sum = 0;
-    for (int i = 0; i < n; i++) sum += s[i];
-    d.mean = sum / n, d.p50 = s[n / 2], d.p95 = s[(int)(n * 0.95)], d.p99 = s[(int)(n * 0.99)], d.max = s[n - 1];
-    free(s);
-    return d;
-}
-
-static void finish(const char *failure) {
-    if (g_state == B_DONE || g_state == B_PAN) return;
-    g_state = B_DONE;  // (the presents stop being measured)
-    if (!failure && g_save_check) {
-        LOG("[bench] save_check unavailable: runtime has no game-level save or load trigger; "
-            "filesystem writes alone do not establish a successful game save and reload\n");
-        append_line("benchmark/save-check.txt",
-                    "unavailable: no game-level save or load trigger; no save/reload was attempted\n");
-    }
-    char text[8192];
-    size_t at = 0;
     time_t now = time(NULL);
-    char when[32];
-    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime(&now));
-    double mean = 0, p95 = 0, presented_fps = 0, fg_ms = 0;
-    if (failure) {
-        at += (size_t)snprintf(text + at, sizeof text - at, "Savage Wind benchmark, %s: not run: %s\n", when, failure);
-        LOG("[bench] not run: %s\n", failure);
-    } else {
-        Dist f = dist(g_dt, g_n), r = dist(g_render, g_n), g = dist(g_guest, g_n), u = dist(g_gpu, g_ngpu);
-        mean = f.mean, p95 = f.p95;
-        int iw, ih;
-        internal_size(&iw, &ih);
-        char ifrom[48] = "the settings";
-        if (g_internal_h) snprintf(ifrom, sizeof ifrom, "benchmark.txt: internal = %dp", g_internal_h);
-#ifdef __PROSPERO__
-        int min_i = 0, max_i = 0;
-        for (int i = 1; i < g_nsizes; i++) {
-            if ((int64_t)g_sizes[i].w * g_sizes[i].h < (int64_t)g_sizes[min_i].w * g_sizes[min_i].h) min_i = i;
-            if ((int64_t)g_sizes[i].w * g_sizes[i].h > (int64_t)g_sizes[max_i].w * g_sizes[max_i].h) max_i = i;
-        }
-        if (!g_nsizes) { g_sizes[0].w = iw; g_sizes[0].h = ih; }
-        char steps[1024] = "";
-        size_t sat = 0;
-        for (int i = 0; i < g_nsizes && sat < sizeof steps; i++) {
-            int n = snprintf(steps + sat, sizeof steps - sat, "%s%dx%d:%.3f", i ? "," : "",
-                             g_sizes[i].w, g_sizes[i].h, g_sizes[i].ns / 1e9);
-            if (n < 0 || (size_t)n >= sizeof steps - sat) break;
-            sat += (size_t)n;
-        }
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "internal size min %dx%d mean %.1fx%.1f max %dx%d; step seconds %s; gpu_load %d ms\n",
-                               g_sizes[min_i].w, g_sizes[min_i].h, g_size_ns ? g_size_w_ns / g_size_ns : iw,
-                               g_size_ns ? g_size_h_ns / g_size_ns : ih, g_sizes[max_i].w, g_sizes[max_i].h,
-                               steps, g_gpu_load_ms);
-#endif
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "Savage Wind benchmark, %s: Great Plateau camera route, %s%d s measured after %d s settling; "
-                               "internal resolution %dx%d (%s)\n"
-                               "frames %d: frame ms mean %.3f p50 %.3f p95 %.3f p99 %.3f max %.1f; %.1f%% on time; %d hitches",
-                               when, g_soak_minutes ? "first sample of soak, up to " : "", ROUTE_S, WARMUP_S, iw, ih, ifrom, g_n, f.mean, f.p50, f.p95, f.p99, f.max,
-                               g_n ? 100.0 * g_on_time / g_n : 0.0, g_hitches);
-        for (int i = 0; i < g_ncauses; i++)
-            at += (size_t)snprintf(text + at, sizeof text - at, "%s %s %d", i ? "," : ":", g_causes[i].name, g_causes[i].n);
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "\ncpu ms per frame: render thread mean %.2f p95 %.2f max %.1f (of it the present %.2f, frame "
-                               "generation's recording %.2f; frame generation %s, %d of %d frames); guest threads (summed) "
-                               "mean %.2f p95 %.2f max %.1f\ngpu ms per frame (%d frames): mean %.2f p95 %.2f max %.1f\n",
-                               r.mean, r.p95, r.max, g_ncpu ? g_present_cpu / g_ncpu : 0.0, g_ncpu ? g_fg_cpu / g_ncpu : 0.0,
-                               g_nfg_frames ? "on" : "off", g_nfg_frames, g_ncpu, g.mean, g.p95, g.max, g_ngpu, u.mean,
-                               u.p95, u.max);
-        // the presents: their rate, the intervals between them (when each was handed to the display; at 119.88 Hz one
-        // refresh is 8.34 ms) and frame generation's GPU time per generated frame
-        int np = __atomic_load_n(&g_npresents, __ATOMIC_ACQUIRE), niv = np > 1 ? np - 1 : 0;
-        double span = niv ? (double)(g_present_t[np - 1] - g_present_t[0]) / 1e9 : 0, dt_sum = 0;
-        for (int i = 0; i < g_n; i++) dt_sum += g_dt[i];
-        presented_fps = span > 0 ? niv / span : 0;
-        double game_fps = dt_sum > 0 ? g_n / (dt_sum / 1e3) : 0;
-        static float iv[MAX_PRESENTS];
-        static const double edge[5] = {6.5, 10.0, 15.0, 18.4, 25.0};
-        int bins[6] = {0};
-        for (int i = 0; i < niv; i++) {
-            iv[i] = (float)((g_present_t[i + 1] - g_present_t[i]) / 1e6);
-            int k = 0;
-            while (k < 5 && iv[i] >= edge[k]) k++;
-            bins[k]++;
-        }
-        Dist pi = dist(iv, niv), fd = dist(g_fg_gpu, g_nfg);
-        double pct = niv ? 100.0 / niv : 0;
-        fg_ms = fd.mean;
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "presents %d: %.1f presented fps (%d in frame generation's slot); game frames %.1f fps\n"
-                               "present intervals ms: mean %.2f p50 %.2f p95 %.2f p99 %.2f max %.1f; under 6.5 %.1f%%, "
-                               "6.5-10 %.1f%%, 10-15 %.1f%%, 15-18.4 %.1f%%, 18.4-25 %.1f%%, over 25 %.1f%%\n",
-                               np, presented_fps, g_npresents_gen, game_fps, pi.mean, pi.p50, pi.p95, pi.p99, pi.max,
-                               bins[0] * pct, bins[1] * pct, bins[2] * pct, bins[3] * pct, bins[4] * pct, bins[5] * pct);
-        if (g_nfg)
-            at += (size_t)snprintf(text + at, sizeof text - at,
-                                   "frame generation gpu ms per generated frame (%d frames): mean %.3f p50 %.3f p95 %.3f max %.3f\n",
-                                   g_nfg, fd.mean, fd.p50, fd.p95, fd.max);
-        else
-            at += (size_t)snprintf(text + at, sizeof text - at, "frame generation: %s\n",
-                                   g_npresents_gen ? "on, its GPU time not measured" : "off");
-        if (g_extra && at < sizeof text) {
-            g_extra(text + at, sizeof text - at);
-            at += strlen(text + at);
-        }
-        // the run before this one, from its last.txt
-        size_t n = 0;
-        char *prev = read_file("benchmark/last.txt", &n);
-        double pm = 0, pp = 0;
-        const char *line = prev ? strstr(prev, "result mean_ms=") : NULL;
-        if (line && sscanf(line, "result mean_ms=%lf p95_ms=%lf", &pm, &pp) == 2 && pm > 0 && pp > 0) {
-            double dm = 100 * (mean - pm) / pm, dp = 100 * (p95 - pp) / pp;
-            at += (size_t)snprintf(text + at, sizeof text - at,
-                                   "previous run: mean %.3f p95 %.3f; this one %+.2f%% / %+.2f%%: %s within 2%%\n", pm, pp, dm, dp,
-                                   dm <= 2 && dm >= -2 && dp <= 2 && dp >= -2 ? "agree" : "do not agree");
-        } else {
-            at += (size_t)snprintf(text + at, sizeof text - at, "previous run: none\n");
-        }
-        free(prev);
-#ifdef __PROSPERO__
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "result mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f on_time=%.1f hitches=%d render_ms=%.2f guest_ms=%.2f "
-                               "gpu_ms=%.2f frames=%d presented_fps=%.1f game_fps=%.1f present_iv_p95_ms=%.2f fg_gpu_ms=%.3f "
-                               "internal=%dx%d internal_min=%dx%d internal_mean=%.1fx%.1f internal_max=%dx%d steps=%s gpu_load=%d\n",
-                               f.mean, f.p95, f.p99, g_n ? 100.0 * g_on_time / g_n : 0.0, g_hitches, r.mean, g.mean, u.mean,
-                               g_n, presented_fps, game_fps, pi.p95, fd.mean, iw, ih, g_sizes[min_i].w, g_sizes[min_i].h,
-                               g_size_ns ? g_size_w_ns / g_size_ns : iw, g_size_ns ? g_size_h_ns / g_size_ns : ih,
-                               g_sizes[max_i].w, g_sizes[max_i].h, steps, g_gpu_load_ms);
+    struct tm tmbuf;
+#ifdef _WIN32
+    localtime_s(&tmbuf, &now);
 #else
-        at += (size_t)snprintf(text + at, sizeof text - at,
-                               "result mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f on_time=%.1f hitches=%d render_ms=%.2f guest_ms=%.2f "
-                               "gpu_ms=%.2f frames=%d presented_fps=%.1f game_fps=%.1f present_iv_p95_ms=%.2f fg_gpu_ms=%.3f "
-                               "internal=%dx%d\n",
-                               f.mean, f.p95, f.p99, g_n ? 100.0 * g_on_time / g_n : 0.0, g_hitches, r.mean, g.mean, u.mean,
-                               g_n, presented_fps, game_fps, pi.p95, fd.mean, iw, ih);
+    localtime_r(&now, &tmbuf);
 #endif
-        write_file("benchmark/last.txt", text, at < sizeof text ? at : sizeof text - 1);
-        for (char *p = text, *e; *p; p = e + 1) {  // (the summary in the log too, one line each)
-            e = strchr(p, '\n');
-            if (!e) break;
-            LOG("[bench] %.*s\n", (int)(e - p), p);
-        }
+    char path[600];
+    snprintf(path, sizeof path, "%s/benchmark_%04d%02d%02d_%02d%02d%02d.csv",
+             dir, tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
+             tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec);
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+
+    fprintf(f, "route_id,route_name,valid,frames,duration_s,avg_fps,low_1pct_fps,low_01pct_fps,avg_ms,median_ms,p95_ms,p99_ms,min_ms,max_ms,hitches,hist_lt8ms,hist_8_17ms,hist_17_33ms,hist_gt33ms,vram_peak_mb,ram_peak_mb,gpu_load_avg,gpu_temp_peak,gpu_clock_avg,gpu,width,height,settings\n");
+    for (int i = 0; i < snap->nresults && i < BENCH_MAX_RESULTS; i++) {
+        const BenchRouteStats *r = &snap->results[i];
+        csv_escape(f, r->id); fputc(',', f);
+        csv_escape(f, r->name); fputc(',', f);
+        fprintf(f, "%d,%u,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%.1f,%.1f,%.1f,%.1f,%.1f,",
+                r->valid ? 1 : 0, r->frames, r->duration_s,
+                r->avg_fps, r->low_1pct_fps, r->low_01pct_fps,
+                r->avg_ms, r->median_ms, r->p95_ms, r->p99_ms, r->min_ms, r->max_ms, r->hitches,
+                r->hist[0], r->hist[1], r->hist[2], r->hist[3],
+                r->vram_peak_mb, r->ram_peak_mb, r->gpu_load_avg, r->gpu_temp_peak, r->gpu_clock_avg);
+        csv_escape(f, snap->gpu_name); fputc(',', f);
+        fprintf(f, "%d,%d,", snap->width, snap->height);
+        csv_escape(f, snap->settings_summary); fputc('\n', f);
     }
-    char hist[256];
-    snprintf(hist, sizeof hist, "%s %s mean_ms=%.3f p95_ms=%.3f frames=%d presented_fps=%.1f fg_gpu_ms=%.3f\n", when,
-             failure ? "failed" : "done", mean, p95, failure ? 0 : g_n, presented_fps, fg_ms);
-    append_line("benchmark/history.txt", hist);
-    if (!failure) {
-        LOG("[bench] summary in benchmark/last.txt (and benchmark/history.txt); %d s of fast motion follow\n", PAN_S);
-        set_state(B_PAN, plat_now_ns());
+    if (snap->overall.valid) {
+        const BenchRouteStats *r = &snap->overall;
+        fprintf(f, "overall,Overall,1,%u,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%.1f,%.1f,%.1f,%.1f,%.1f,",
+                r->frames, r->duration_s,
+                r->avg_fps, r->low_1pct_fps, r->low_01pct_fps,
+                r->avg_ms, r->median_ms, r->p95_ms, r->p99_ms, r->min_ms, r->max_ms, r->hitches,
+                r->hist[0], r->hist[1], r->hist[2], r->hist[3],
+                r->vram_peak_mb, r->ram_peak_mb, r->gpu_load_avg, r->gpu_temp_peak, r->gpu_clock_avg);
+        csv_escape(f, snap->gpu_name); fputc(',', f);
+        fprintf(f, "%d,%d,", snap->width, snap->height);
+        csv_escape(f, snap->settings_summary); fputc('\n', f);
+    }
+    fclose(f);
+    if (out_path && out_path_n) snprintf(out_path, out_path_n, "%s", path);
+    return true;
+}
+
+#ifndef BENCH_STATS_ONLY
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static BenchSnapshot g_snap;
+static bool g_pending_start;
+static BenchConfig g_pending_cfg;
+static bool g_pending_cancel;
+
+static int g_queue[BENCH_ROUTE_COUNT];
+static int g_queue_len;
+static int g_queue_pos;
+
+static uint64_t g_phase_t0_ns;
+static uint64_t g_prev_frame_ns;
+static uint64_t g_last_perf_ns;
+
+static float g_orig_pos[3];
+static float g_orig_hour;
+static bool g_orig_hour_held;
+static int g_orig_fps_limit;
+static int g_orig_vsync;
+static int g_orig_frame_gen;
+static int g_orig_perf_overlay;
+static bool g_orig_god_mode, g_orig_no_fall_damage, g_orig_silent_link, g_safety_saved;
+static bool g_overrides_saved;
+static bool g_tp_sent;
+static bool g_cancelled_run;
+
+static uint32_t g_route_us[BENCH_MAX_FRAMES];
+static uint32_t g_route_frames;
+static uint32_t *g_all_us;
+static uint32_t g_all_frames;
+static uint32_t g_all_cap;
+static double g_all_duration_s;
+
+// Per-route hardware telemetry accumulators sampled once per second while measuring
+static float g_vram_peak, g_ram_peak, g_temp_peak;
+static double g_load_sum, g_clk_sum;
+static int g_load_n, g_clk_n;
+
+static void push_live_sample(float ms) {
+    if (g_snap.live_spark_n < BENCH_SPARK_LEN) {
+        g_snap.live_spark[g_snap.live_spark_n++] = ms;
+    } else {
+        memmove(g_snap.live_spark, g_snap.live_spark + 1, (BENCH_SPARK_LEN - 1) * sizeof(float));
+        g_snap.live_spark[BENCH_SPARK_LEN - 1] = ms;
+    }
+    // Exponential smoothing for readable live FPS/ms readout
+    if (ms > 0.01f) {
+        if (g_snap.live_ms <= 0.01f) g_snap.live_ms = ms;
+        else g_snap.live_ms = g_snap.live_ms * 0.90f + ms * 0.10f;
+        g_snap.live_fps = g_snap.live_ms > 0.01f ? 1000.0f / g_snap.live_ms : 0.0f;
+    }
+}
+
+static void capture_metadata(void) {
+    PerfStats ps;
+    perfmon_snapshot(&ps);
+    snprintf(g_snap.gpu_name, sizeof g_snap.gpu_name, "%s", ps.gpu_name);
+    snprintf(g_snap.cpu_name, sizeof g_snap.cpu_name, "%s", ps.cpu_name);
+
+    int w = g_settings.window_w > 0 ? g_settings.window_w : 1920;
+    int h = g_settings.window_h > 0 ? g_settings.window_h : 1080;
+#ifndef SW_METAL
+    float ox = 0.0f, oy = 0.0f;
+    renderer_get_scale(&ox, &oy);
+    if (ox > 0.0f && oy > 0.0f) {
+        w = (int)lroundf(1920.0f * ox);
+        h = (int)lroundf(1080.0f * oy);
+    }
+#endif
+    g_snap.width = w;
+    g_snap.height = h;
+
+    static const char *const up_names[] = {"Off", "MetalFX", "FSR 1", "FSR 3", "DLSS", "FSR 4", "XeSS"};
+    static const char *const sh_names[] = {"Console (896)", "High (2048)", "Ultra (4096)", "Extreme (8192)", "Potato (448)"};
+    static const char *const dd_names[] = {"Original", "Medium", "High", "Potato"};
+    int up = g_settings.upscaler >= 0 && g_settings.upscaler < UPSCALE_COUNT ? g_settings.upscaler : 0;
+    int sh = g_settings.shadow_res >= 0 && g_settings.shadow_res < SHADOW_COUNT ? g_settings.shadow_res : 0;
+    int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? g_settings.draw_distance : 0;
+    int aa = rt_antialias();
+    const char *aa_s = rt_temporal_upscaler() ? rt_temporal_upscaler_name()
+                     : aa == AA_TAA ? "TAA" : aa == AA_SMAA ? "SMAA"
+                     : g_settings.game_fxaa ? "FXAA" : "Off";
+    snprintf(g_snap.settings_summary, sizeof g_snap.settings_summary,
+             "Upscaler: %s | AA: %s | Shadows: %s | Draw distance: %s",
+             up_names[up], aa_s, sh_names[sh], dd_names[dd]);
+}
+
+// The game's own autosave switch, a game data flag the save manager reads before it autosaves (the 1.9.0 code
+// around 0x7100d4b2cc and 0x7100d4bd00 returns without saving while it is off). Off for the run: the routes' teleports
+// make the game autosave, and dropping those writes (bench_drops_save) still left them in the game's list of saves,
+// where Load showed an autosave of the run that wasn't on disk (#1330). Only in memory: option.sav keeps the player's.
+static int g_orig_autosave = -1;  // the flag before the run (-1: not changed)
+static void autosave_switch(bool off) {
+    static uint32_t hash;
+    if (!hash) hash = ach_crc32("AutoSaveOnOff");
+    uint64_t obj;
+    bool s32;
+    if (!ach_live_flag(hash, &obj, &s32) || s32) {
+        if (off) LOG("[benchmark] the game's autosave switch wasn't found: its autosaves are only dropped\n");
+        g_orig_autosave = -1;
         return;
     }
-    LOG("[bench] summary in benchmark/last.txt (and benchmark/history.txt): the game closes\n");
-    fflush(stderr);
-    exit(0);
+    volatile uint8_t *b = (volatile uint8_t *)(uintptr_t)(obj + 0xb);
+    if (off) {
+        if (g_orig_autosave < 0) g_orig_autosave = *b & 1;
+        *b = (uint8_t)(*b & ~1u);
+        LOG("[benchmark] the game's autosave off for the run (was %d)\n", g_orig_autosave);
+    } else if (g_orig_autosave >= 0) {
+        *b = (uint8_t)((*b & ~1u) | (unsigned)g_orig_autosave);
+        LOG("[benchmark] the game's autosave back to %d\n", g_orig_autosave);
+        g_orig_autosave = -1;
+    }
 }
+
+static void save_and_apply_overrides(const BenchConfig *cfg) {
+    if (!g_overrides_saved) {
+        g_orig_fps_limit = g_settings.fps_limit;
+        g_orig_vsync = g_settings.vsync;
+        g_orig_frame_gen = g_settings.frame_gen;
+        g_orig_perf_overlay = g_settings.perf_overlay;
+        g_overrides_saved = true;
+    }
+    if (!g_safety_saved) {
+        g_orig_god_mode = g_settings.god_mode;
+        g_orig_no_fall_damage = g_settings.no_fall_damage;
+        g_orig_silent_link = g_settings.silent_link;
+        g_safety_saved = true;
+    }
+    // Link safe from enemies and falls on every run, the routes' teleports and the way back included (#1330, #1410)
+    g_settings.god_mode = g_settings.no_fall_damage = g_settings.silent_link = true;
+    autosave_switch(true);
+    if (cfg->uncap_fps) {
+        g_settings.fps_limit = 0;
+        g_settings.vsync = VSYNC_OFF;
+        g_settings.frame_gen = FG_OFF;
+        g_settings.perf_overlay = PERF_OFF;
+    }
+}
+
+static void restore_overrides(void) {
+    if (g_overrides_saved) {
+        g_settings.fps_limit = g_orig_fps_limit;
+        g_settings.vsync = g_orig_vsync;
+        g_settings.frame_gen = g_orig_frame_gen;
+        g_settings.perf_overlay = g_orig_perf_overlay;
+        g_overrides_saved = false;
+    }
+    if (g_snap.cfg.mode != BENCH_MODE_SPOT)
+        test_warp_hold_hour(g_orig_hour_held && g_orig_hour >= 0.0f ? g_orig_hour : -1.0f);
+}
+
+static void build_route_queue(const BenchConfig *cfg) {
+    g_queue_len = 0;
+    g_queue_pos = 0;
+    if (cfg->mode == BENCH_MODE_FULL) {
+        for (int i = 0; i < BENCH_ROUTE_COUNT; i++) g_queue[g_queue_len++] = i;
+    } else if (cfg->mode == BENCH_MODE_QUICK) {
+        g_queue[g_queue_len++] = 0;  // Great Plateau
+        g_queue[g_queue_len++] = 1;  // Kakariko Village
+        g_queue[g_queue_len++] = 6;  // Korok Forest
+    } else if (cfg->mode == BENCH_MODE_SINGLE) {
+        int r = cfg->single_route;
+        if (r < 0 || r >= BENCH_ROUTE_COUNT) r = 0;
+        g_queue[g_queue_len++] = r;
+    } else {
+        g_queue[g_queue_len++] = -1;  // Current spot
+    }
+}
+
+static void begin_phase(BenchPhase p, uint64_t now_ns, double target_s) {
+    g_snap.phase = p;
+    g_phase_t0_ns = now_ns;
+    g_snap.phase_elapsed_s = 0.0;
+    g_snap.phase_target_s = target_s;
+}
+
+static void start_current_route(uint64_t now_ns) {
+    int ridx = g_queue[g_queue_pos];
+    g_snap.route_idx = g_queue_pos;
+    g_snap.route_total = g_queue_len;
+    g_tp_sent = false;
+    if (ridx < 0) {
+        snprintf(g_snap.current_route_name, sizeof g_snap.current_route_name, "Current spot");
+        begin_phase(BENCH_SETTLING, now_ns, (double)g_snap.cfg.settle_s);
+    } else {
+        snprintf(g_snap.current_route_name, sizeof g_snap.current_route_name, "%s", k_routes[ridx].name);
+        begin_phase(BENCH_TELEPORTING, now_ns, 45.0);
+    }
+}
+
+static void compute_overall_stats(void) {
+    if (g_all_frames == 0) {
+        memset(&g_snap.overall, 0, sizeof g_snap.overall);
+        return;
+    }
+    snprintf(g_snap.overall.id, sizeof g_snap.overall.id, "overall");
+    snprintf(g_snap.overall.name, sizeof g_snap.overall.name, "Overall");
+    float vram_max = 0, ram_max = 0, temp_max = 0;
+    double gload_sum = 0, gclk_sum = 0;
+    int gload_n = 0, gclk_n = 0;
+    for (int i = 0; i < g_snap.nresults; i++) {
+        const BenchRouteStats *r = &g_snap.results[i];
+        if (!r->valid) continue;
+        if (r->vram_peak_mb > vram_max) vram_max = r->vram_peak_mb;
+        if (r->ram_peak_mb > ram_max) ram_max = r->ram_peak_mb;
+        if (r->gpu_temp_peak > temp_max) temp_max = r->gpu_temp_peak;
+        if (r->gpu_load_avg >= 0) { gload_sum += r->gpu_load_avg; gload_n++; }
+        if (r->gpu_clock_avg > 0) { gclk_sum += r->gpu_clock_avg; gclk_n++; }
+    }
+    g_snap.overall.vram_peak_mb = vram_max;
+    g_snap.overall.ram_peak_mb = ram_max;
+    g_snap.overall.gpu_temp_peak = temp_max;
+    g_snap.overall.gpu_load_avg = gload_n ? (float)(gload_sum / gload_n) : -1.0f;
+    g_snap.overall.gpu_clock_avg = gclk_n ? (float)(gclk_sum / gclk_n) : -1.0f;
+    bench_compute_stats(g_all_us, g_all_frames, g_all_duration_s, &g_snap.overall);
+    // bench_compute_stats preserves metadata we set on out above before memsetting frame stats
+}
+
+// The run is over and Link is back (or the way back failed): the free flight the routes used ends only now. Ended as
+// the way back started, Link fell from the route's camera height while the teleport loaded his old spot, and often died
+// before it arrived (#1330).
+// The same for god mode, no fall damage and a silent Link, set for the run (#1410): given back once he is back.
+static void restore_safety(void) {
+    if (!g_safety_saved) return;
+    g_settings.god_mode = g_orig_god_mode;
+    g_settings.no_fall_damage = g_orig_no_fall_damage;
+    g_settings.silent_link = g_orig_silent_link;
+    g_safety_saved = false;
+    autosave_switch(false);
+}
+
+// (given back 3 s after the run ends, not at once: the frame Link lands from the way back's teleport still counted
+// as a fall from the route's height now and then, and he lay on the ground, then Game Over, #1330)
+static uint64_t g_safety_until_ns;
+static _Atomic uint64_t g_run_end_ns;  // (bench_drops_save)
+// The player's camera, given back with Link: the game sets how far it stands by its pitch, and the route's stayed (#1330)
+static double g_orig_yaw, g_orig_pitch;
+static bool g_orig_look, g_look_back;
+
+static void finish_run(void) {
+    control_fly_set(false);
+    g_safety_until_ns = plat_now_ns() + 3000000000ull;
+    atomic_store(&g_run_end_ns, plat_now_ns());
+    g_snap.phase = g_cancelled_run ? BENCH_CANCELLED : BENCH_DONE;
+    menu_open_page(15);
+}
+
+static void enter_restoring(uint64_t now_ns) {
+    compute_overall_stats();
+    g_snap.has_results = g_snap.nresults > 0;
+    restore_overrides();
+    g_tp_sent = false;
+    if (g_snap.cfg.mode == BENCH_MODE_SPOT) {
+        finish_run();
+        return;
+    }
+    g_look_back = false;
+    begin_phase(BENCH_RESTORING, now_ns, 15.0);
+}
+
+// Before the paraglider (IsGet_PlayerStole2) the game ends the run of anyone off the Great Plateau (Demo048_0, Game
+// Over): an early save died at the first route away from it (#1330). 1 has it, 0 not yet, -1 unknown (flags not found).
+static int has_paraglider(void) {
+    uint64_t obj;
+    bool s32;
+    if (!ach_live_flag(ach_crc32("IsGet_PlayerStole2"), &obj, &s32) || s32) return -1;
+    return *(volatile uint8_t *)(uintptr_t)(obj + 0xb) & 1;
+}
+
+static void record_failed_route(int ridx, const char *reason) {
+    if (g_snap.nresults >= BENCH_MAX_RESULTS) return;
+    BenchRouteStats *st = &g_snap.results[g_snap.nresults++];
+    memset(st, 0, sizeof *st);
+    snprintf(st->id, sizeof st->id, "%s", ridx >= 0 ? k_routes[ridx].id : "spot");
+    snprintf(st->name, sizeof st->name, "%s", ridx >= 0 ? k_routes[ridx].name : "Current spot");
+    st->failed = true;
+    snprintf(st->fail_reason, sizeof st->fail_reason, "%s", reason);
+}
+
+static void finish_measuring_route(uint64_t now_ns, double elapsed_s) {
+    int ridx = g_queue[g_queue_pos];
+    if (g_snap.nresults < BENCH_MAX_RESULTS) {
+        BenchRouteStats *st = &g_snap.results[g_snap.nresults++];
+        memset(st, 0, sizeof *st);
+        snprintf(st->id, sizeof st->id, "%s", ridx >= 0 ? k_routes[ridx].id : "spot");
+        snprintf(st->name, sizeof st->name, "%s", ridx >= 0 ? k_routes[ridx].name : "Current spot");
+        st->vram_peak_mb = g_vram_peak;
+        st->ram_peak_mb = g_ram_peak;
+        st->gpu_temp_peak = g_temp_peak;
+        st->gpu_load_avg = g_load_n ? (float)(g_load_sum / g_load_n) : -1.0f;
+        st->gpu_clock_avg = g_clk_n ? (float)(g_clk_sum / g_clk_n) : -1.0f;
+        bench_compute_stats(g_route_us, g_route_frames, elapsed_s, st);
+    }
+    // Append to combined buffer for accurate overall percentiles & 1% / 0.1% lows
+    if (g_route_frames > 0) {
+        uint32_t need = g_all_frames + g_route_frames;
+        if (need > g_all_cap) {
+            uint32_t new_cap = g_all_cap ? g_all_cap : 4096;
+            while (new_cap < need) new_cap *= 2;
+            uint32_t *p = (uint32_t *)realloc(g_all_us, (size_t)new_cap * sizeof *p);
+            if (p) { g_all_us = p; g_all_cap = new_cap; }
+        }
+        if (g_all_us && g_all_frames + g_route_frames <= g_all_cap) {
+            memcpy(g_all_us + g_all_frames, g_route_us, (size_t)g_route_frames * sizeof(uint32_t));
+            g_all_frames += g_route_frames;
+            g_all_duration_s += elapsed_s;
+        }
+    }
+    g_queue_pos++;
+    if (g_queue_pos < g_queue_len) start_current_route(now_ns);
+    else enter_restoring(now_ns);
+}
+
+bool bench_start(const BenchConfig *cfg) {
+    if (!cfg) return false;
+    if (framepace_title_ui() || framepace_loading_ui() || framepace_menu_ui()) return false;
+    float pos[3];
+    if (!control_tp_link_pos(pos)) return false;
+    pthread_mutex_lock(&g_lock);
+    // (nor within 3 s of the last run's end: the game is still settling from the way back, #1330)
+    bool busy = (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING) || g_pending_start || g_safety_until_ns;
+    if (!busy) {
+        g_pending_cfg = *cfg;
+        if (g_pending_cfg.duration_s < 3) g_pending_cfg.duration_s = 3;
+        if (g_pending_cfg.duration_s > 60) g_pending_cfg.duration_s = 60;
+        if (g_pending_cfg.settle_s < 1) g_pending_cfg.settle_s = 1;
+        if (g_pending_cfg.settle_s > 20) g_pending_cfg.settle_s = 20;
+        g_pending_start = true;
+        g_pending_cancel = false;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return !busy;
+}
+
+void bench_cancel(void) {
+    pthread_mutex_lock(&g_lock);
+    if (g_pending_start) {
+        g_pending_start = false;
+    } else if (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING) {
+        g_pending_cancel = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+bool bench_active(void) {
+    pthread_mutex_lock(&g_lock);
+    bool a = g_snap.phase >= BENCH_TELEPORTING && g_snap.phase <= BENCH_RESTORING;
+    pthread_mutex_unlock(&g_lock);
+    return a;
+}
+
+// The teleports of a run make the game autosave, and the one the way back asks for is written a moment after the run
+// ends: it took an autosave slot (#1330). A save is many writes; the first decides for all of them, so a save under way as
+// a run starts or ends is never half written.
+#define SAVE_GAP_NS 2000000000ull
+#define SAVE_HOLD_NS 4000000000ull
+bool bench_drops_save(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t last;
+    static bool drop;
+    bool active = bench_active();
+    uint64_t now = plat_now_ns(), end = atomic_load(&g_run_end_ns);
+    pthread_mutex_lock(&lock);
+    if (!last || now - last > SAVE_GAP_NS) {
+        drop = active || (end && now - end < SAVE_HOLD_NS);
+        if (drop) LOG("[benchmark] an autosave of the run is not written\n");
+    }
+    last = now;
+    bool d = drop;
+    pthread_mutex_unlock(&lock);
+    return d;
+}
+
+bool bench_hud_visible(void) {
+    return bench_active();
+}
+
+void bench_snapshot(BenchSnapshot *out) {
+    if (!out) return;
+    pthread_mutex_lock(&g_lock);
+    *out = g_snap;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void bench_frame(uint64_t frame) {
+    (void)frame;
+    uint64_t now = plat_now_ns();
+    uint64_t dt_ns = (g_prev_frame_ns && now > g_prev_frame_ns) ? (now - g_prev_frame_ns) : 0;
+    g_prev_frame_ns = now;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_pending_start) {
+        g_pending_start = false;
+        g_cancelled_run = false;
+        if (control_tp_link_pos(g_orig_pos)) {
+            double eye[3], at[3];
+            g_orig_look = control_cell_camera_angles(eye, at, &g_orig_yaw, &g_orig_pitch);
+            g_orig_hour = test_warp_hour(&g_orig_hour_held);
+            memset(&g_snap.results, 0, sizeof g_snap.results);
+            memset(&g_snap.overall, 0, sizeof g_snap.overall);
+            g_snap.nresults = 0;
+            g_snap.has_results = false;
+            g_snap.live_spark_n = 0;
+            g_snap.live_fps = 0.0f;
+            g_snap.live_ms = 0.0f;
+            g_snap.cfg = g_pending_cfg;
+            g_all_frames = 0;
+            g_all_duration_s = 0.0;
+            capture_metadata();
+            g_safety_until_ns = 0;  // (a run started within the last one's 3 s keeps its saved values)
+            save_and_apply_overrides(&g_snap.cfg);
+            build_route_queue(&g_snap.cfg);
+            start_current_route(now);
+            LOG("[benchmark] started mode=%d routes=%d duration=%ds settle=%ds\n",
+                g_snap.cfg.mode, g_queue_len, g_snap.cfg.duration_s, g_snap.cfg.settle_s);
+        }
+    }
+
+    if (g_pending_cancel) {
+        g_pending_cancel = false;
+        if (g_snap.phase == BENCH_RESTORING) {
+            // (the way back goes on: dropped halfway, Link fell where the teleport left him, and a new run could start
+            // while that teleport still loaded; the crash in #1330 came a second after one)
+            g_cancelled_run = true;
+            LOG("[benchmark] cancel while Link is taken back: the run ends once he is there\n");
+        } else if (g_snap.phase >= BENCH_TELEPORTING && g_snap.phase < BENCH_RESTORING) {
+            g_cancelled_run = true;
+            LOG("[benchmark] cancelled by user\n");
+            enter_restoring(now);
+        }
+    }
+
+    if (g_snap.phase < BENCH_TELEPORTING || g_snap.phase > BENCH_RESTORING) {
+        if (g_safety_until_ns && now >= g_safety_until_ns) g_safety_until_ns = 0, restore_safety();
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+
+    if (dt_ns > 0) push_live_sample((float)((double)dt_ns / 1e6));
+    double elapsed = (double)(now - g_phase_t0_ns) / 1e9;
+    g_snap.phase_elapsed_s = elapsed;
+
+    int ridx = (g_queue_pos >= 0 && g_queue_pos < g_queue_len) ? g_queue[g_queue_pos] : -1;
+
+    switch (g_snap.phase) {
+    case BENCH_TELEPORTING: {
+        if (ridx < 0 || ridx >= BENCH_ROUTE_COUNT) { enter_restoring(now); break; }
+        const BenchRouteInfo *r = &k_routes[ridx];
+        if (!g_tp_sent && ridx != 0 && has_paraglider() == 0) {
+            LOG("[benchmark] %s skipped: no paraglider yet, and the game ends the run of anyone off the Great Plateau\n", r->name);
+            record_failed_route(ridx, "Needs the paraglider");
+            g_queue_pos++;
+            if (g_queue_pos < g_queue_len) start_current_route(now);
+            else enter_restoring(now);
+            break;
+        }
+        if (!g_tp_sent) {
+            if (control_tp_request(r->x, r->y, r->z)) {
+                g_tp_sent = true;
+            } else if (elapsed > 5.0) {
+                record_failed_route(ridx, "Teleport unavailable");
+                g_queue_pos++;
+                if (g_queue_pos < g_queue_len) start_current_route(now);
+                else enter_restoring(now);
+            }
+            break;
+        }
+        int st = control_tp_status(NULL, 0);
+        if (st == 2) {
+            control_fly_set(true);
+            test_warp_set_hour(r->hour);
+            test_warp_hold_hour(r->hour);
+            control_look_start(true, r->yaw, true, r->pitch, 15);
+            begin_phase(BENCH_AIMING, now, 4.0);
+        } else if (st == 3 || elapsed >= 45.0) {
+            record_failed_route(ridx, st == 3 ? "Teleport failed" : "Teleport timed out");
+            g_queue_pos++;
+            if (g_queue_pos < g_queue_len) start_current_route(now);
+            else enter_restoring(now);
+        }
+        break;
+    }
+    case BENCH_AIMING: {
+        if (!control_look_active() || elapsed >= 4.0) {
+            begin_phase(BENCH_SETTLING, now, (double)g_snap.cfg.settle_s);
+        }
+        break;
+    }
+    case BENCH_SETTLING: {
+        if (elapsed >= (double)g_snap.cfg.settle_s) {
+            g_route_frames = 0;
+            g_vram_peak = 0.0f;
+            g_ram_peak = 0.0f;
+            g_temp_peak = 0.0f;
+            g_load_sum = 0.0;
+            g_clk_sum = 0.0;
+            g_load_n = 0;
+            g_clk_n = 0;
+            g_last_perf_ns = 0;
+            begin_phase(BENCH_MEASURING, now, (double)g_snap.cfg.duration_s);
+        }
+        break;
+    }
+    case BENCH_MEASURING: {
+        if (dt_ns > 0 && g_route_frames < BENCH_MAX_FRAMES) {
+            uint32_t us = (uint32_t)(dt_ns / 1000ull);
+            g_route_us[g_route_frames++] = us ? us : 1;
+        }
+        if (!g_last_perf_ns || now - g_last_perf_ns >= 1000000000ull) {
+            g_last_perf_ns = now;
+            PerfStats ps;
+            perfmon_snapshot(&ps);
+            if (ps.vram_used_mb > g_vram_peak) g_vram_peak = ps.vram_used_mb;
+            if (ps.ram_game_mb > g_ram_peak) g_ram_peak = ps.ram_game_mb;
+            if (ps.gpu_temp_c > g_temp_peak) g_temp_peak = ps.gpu_temp_c;
+            if (ps.gpu_pct >= 0.0f) { g_load_sum += ps.gpu_pct; g_load_n++; }
+            if (ps.gpu_clock_mhz > 0.0f) { g_clk_sum += ps.gpu_clock_mhz; g_clk_n++; }
+        }
+        if (g_snap.cfg.camera_pan && ridx >= 0 && !control_look_active()) {
+            double pan_yaw = k_routes[ridx].yaw + 30.0 * sin(elapsed * 0.5);
+            control_look_start(true, pan_yaw, true, k_routes[ridx].pitch, 1);
+        }
+        if (elapsed >= (double)g_snap.cfg.duration_s || g_route_frames >= BENCH_MAX_FRAMES) {
+            finish_measuring_route(now, elapsed);
+        }
+        break;
+    }
+    case BENCH_RESTORING: {
+        if (!g_tp_sent) {
+            if (control_tp_request(g_orig_pos[0], g_orig_pos[1], g_orig_pos[2])) g_tp_sent = true;
+            else if (elapsed >= 2.0) finish_run();
+            break;
+        }
+        int st = control_tp_status(NULL, 0);
+        if (st == 2 && g_orig_look && !g_look_back) {
+            g_look_back = control_look_start(true, g_orig_yaw, true, g_orig_pitch, 15);
+            g_orig_look = g_look_back;
+            if (g_look_back) g_phase_t0_ns = now;
+            break;
+        }
+        if (g_look_back && control_look_active() && elapsed < 3.0) break;
+        if (st == 2 || st == 3 || elapsed >= 15.0) {
+            finish_run();
+            LOG("[benchmark] finished (%s), %d routes recorded\n",
+                g_cancelled_run ? "cancelled" : "done", g_snap.nresults);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+RT_ON_RESET(bench_reset) {
+    pthread_mutex_lock(&g_lock);
+    if (g_overrides_saved) {
+        g_settings.fps_limit = g_orig_fps_limit;
+        g_settings.vsync = g_orig_vsync;
+        g_settings.frame_gen = g_orig_frame_gen;
+        g_settings.perf_overlay = g_orig_perf_overlay;
+        g_overrides_saved = false;
+    }
+    restore_safety();
+    g_safety_until_ns = 0;
+    g_snap.phase = BENCH_IDLE;
+    g_pending_start = false;
+    g_pending_cancel = false;
+    g_tp_sent = false;
+    g_cancelled_run = false;
+    g_prev_frame_ns = 0;
+    free(g_all_us);
+    g_all_us = NULL;
+    g_all_cap = 0;
+    g_all_frames = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void cmd_bench(int argc, char **argv, ControlReply *r) {
+    if (argc < 2 || !strcmp(argv[1], "status")) {
+        BenchSnapshot snap;
+        bench_snapshot(&snap);
+        static const char *const phase_names[] = {
+            "idle", "teleporting", "aiming", "settling", "measuring", "restoring", "done", "cancelled"
+        };
+        const char *pn = (snap.phase >= 0 && snap.phase <= BENCH_CANCELLED) ? phase_names[snap.phase] : "unknown";
+        control_field_str(r, "phase", pn);
+        control_field_bool(r, "has_results", snap.has_results);
+        if (snap.phase >= BENCH_TELEPORTING && snap.phase <= BENCH_RESTORING) {
+            control_field_str(r, "route", snap.current_route_name);
+            control_field_num(r, "live_fps", snap.live_fps);
+            control_text(r, "Benchmark %s: %s (%d/%d, %.1f fps)", pn, snap.current_route_name,
+                         snap.route_idx + 1, snap.route_total, snap.live_fps);
+        } else if (snap.has_results && snap.overall.valid) {
+            control_field_num(r, "avg_fps", snap.overall.avg_fps);
+            control_field_num(r, "low_1pct_fps", snap.overall.low_1pct_fps);
+            control_field_int(r, "hitches", (int64_t)snap.overall.hitches);
+            control_text(r, "Benchmark %s: %.1f avg fps, %.1f 1%% low, %u hitches (%d routes)",
+                         pn, snap.overall.avg_fps, snap.overall.low_1pct_fps, snap.overall.hitches, snap.nresults);
+        } else {
+            control_text(r, "Benchmark %s", pn);
+        }
+        return;
+    }
+    if (!strcmp(argv[1], "cancel")) {
+        bench_cancel();
+        control_text(r, "Benchmark cancel requested");
+        return;
+    }
+    BenchConfig cfg = {BENCH_MODE_FULL, 0, 10, 5, true, false};
+    if (!strcmp(argv[1], "full")) cfg.mode = BENCH_MODE_FULL;
+    else if (!strcmp(argv[1], "quick")) cfg.mode = BENCH_MODE_QUICK;
+    else if (!strcmp(argv[1], "spot")) cfg.mode = BENCH_MODE_SPOT;
+    else if (!strcmp(argv[1], "route")) {
+        if (argc < 3) {
+            control_fail(r, "bench route: specify one of plateau, kakariko, field, rito, castle, hateno, korok");
+            return;
+        }
+        int found = -1;
+        for (int i = 0; i < BENCH_ROUTE_COUNT; i++)
+            if (!strcmp(argv[2], k_routes[i].id)) { found = i; break; }
+        if (found < 0) {
+            control_fail(r, "bench route: unknown route '%s'", argv[2]);
+            return;
+        }
+        cfg.mode = BENCH_MODE_SINGLE;
+        cfg.single_route = found;
+    } else {
+        control_fail(r, "bench: use bench [status | full | quick | spot | route <name> | cancel]");
+        return;
+    }
+    if (!bench_start(&cfg)) {
+        control_fail(r, "bench: cannot start (must be in active gameplay, not in menus or already running)");
+        return;
+    }
+    control_text(r, "Benchmark started (%s)", argv[1]);
+}
+
+void bench_control_init(void) {
+    static const ControlCmd cmds[] = {
+        {"bench", "[status | full | quick | spot | route <name> | cancel]", "Run or inspect the built-in performance benchmark", cmd_bench, CONTROL_PLAYER},
+    };
+    control_register(cmds, 1);
+}
+
+#endif

@@ -5,9 +5,38 @@
 #include "../version.h"
 #include "../perfmon.h"
 #include "../ui/menu.h"
+#include "../nvn/vulkan/framegen.h"
+#include "../services/save_profiles.h"
+#include "../settings.h"
 #include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
-const char *rt_version(void) { return SAVAGEWIND_VERSION; }
+const char *rt_version(void) { return SW_VERSION; }
+
+// ---- save profiles (runtime/services/save_profiles.c, runtime/services/save_convert.c: desktop Saves tab and
+// Configuration). The PS5 title has no profile UI or direct-write access to its data root (D12: the storage broker
+// writes); fs.c and game_flags.c only need the session's save folder. Keep SAVAGEWIND_SAVE_DIR (tests) and the
+// save_dir setting, else the default "save" folder relative to the broker's data root.
+const char *sp_session_save_dir(void) {
+    const char *e = getenv("SAVAGEWIND_SAVE_DIR");
+    if (e && *e) return e;
+    if (g_settings.save_dir[0]) return g_settings.save_dir;
+    return "save";
+}
+
+// ---- the desktop boot picture (runtime/ui/launcher.mm, vulkan/device.c boot_splash_start): the PS5 title has its own
+// startup splash (runtime/platform/main_ps5.c ps5_startup_splash_start) and no launcher
+void boot_splash_open(void) {}
+bool boot_splash_active(void) { return false; }
+void boot_splash_draw(void *cmd, uint32_t w, uint32_t h, float alpha) { (void)cmd; (void)w; (void)h; (void)alpha; }
+void boot_splash_close(void) {}
+
+// ---- desktop FSR 3 frame-interpolation entry points (runtime/nvn/vulkan/framegen.cpp; the PS5 links mihawk.cpp as
+// g_fg_backend and exec.c never takes the non-Mihawk branch). Keep the shared renderer linkable.
+bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame *f) { (void)cb; (void)c; (void)f; return false; }
+void fg_destroy(void) {}
 
 // ---- the input devices are runtime/ps5/input.c behind runtime/hle/input.c and bindings.c (as on desktop); the
 // button prompts runtime/nvn/glyphs.c; Savage Wind's Options pages runtime/ui/game_options.mm
@@ -26,10 +55,15 @@ void menu_apply_window_requests(void *window) { (void)window; }
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) { (void)cmd; (void)target_w; (void)target_h; }
 bool menu_render_needed(void) { return false; }
 void menu_test_open(void) {}
+void menu_test_close(void) {}
+void menu_open_page(int id) { (void)id; }
+bool menu_size_list_up(void) { return false; }
 // Window size's list: the PS5 Video page has no Window size row (runtime/ps5/video_page.cpp)
 void menu_size_list_open(void) { LOG("[options] no window size list on the PS5\n"); }
 
 // ---- the performance overlay's numbers (runtime/perfmon.c; shown by the overlay menu)
 void perfmon_frame(void) {}
 void perfmon_generated_frame(void) {}
+void perfmon_snapshot(PerfStats *out) { if (out) memset(out, 0, sizeof *out); }
+bool perfmon_position(float out[3]) { (void)out; return false; }
 void perfmon_set_gpu_hint(const char *name) { (void)name; }

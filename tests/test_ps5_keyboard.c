@@ -1,4 +1,7 @@
 // Host test: clang -std=c11 -Wall -Wextra -o /tmp/test_ps5_keyboard tests/test_ps5_keyboard.c && /tmp/test_ps5_keyboard
+#include <stdint.h>
+uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
+void rt_log_capped(void) {}
 #include <assert.h>
 #include <string.h>
 #include "../runtime/ps5/keyboard.c"

@@ -11,6 +11,11 @@
 //    `layout(std430, set=S, binding=17) [readonly] buffer GMem { uint w[]; } gmem_;`, 32-bit words relative to
 //    maxwell_gmem_base. `readonly` unless the shader stores (needs vertexPipeline/fragmentStoresAndAtomics then);
 //    byte / short stores are atomicAnd + atomicOr on the containing word.
+//    With maxwell_gmem_bda, binding 17 is `uniform GMemInfo { uint64_t gmem_addr; uint64_t gmem_size; }` instead, and
+//    word i is `buffer_reference GMem { uint v; }` at gmem_addr + i * 4, its address made in 64 bits (GW_(i)).
+//    With maxwell_gmem_snap, binding GSNAP_BUFFER_INDEX (21) too: a read-only vertex or fragment stage's copied
+//    ranges (`buffer GSnap { uvec4 gs_r[4]; uint w[]; }`), or a compute shader's constant buffers' copies (`buffer
+//    GSnap { uint w[]; }`, read at the GSNAP_CS_SPAN past the heap's window).
 //  - rscale table -> binding 18: `uniform RScale { vec4 rscale[65]; };` (std140, the MSL buffer 18 contents).
 //    On PS5, sampled 2D slots use rscale[1 + i].zw as the used allocation fraction (1,1 for unscaled
 //    textures); storage-image slots retain .z as the image kind. ShaderKey.drs selects this PS5-only variant.
@@ -54,15 +59,17 @@ typedef struct {
     bool flip_y;            // lower-left window origin
     uint8_t mvec;           // vertex (GLSL): also the previous frame's position, from the motion history (vulkan/mvec.c):
                             // the body run first with its constant buffers read from the history buffer, both clip
-                            // positions to mv_cur / mv_prev (locations 30, 31)
+                            // positions to mv_cur / mv_prev (locations 30, 31); only when the push constants' mflag
+                            // says the draw moved (else mv_prev is zero, and so is the vector)
     uint8_t mvec_rt;        // fragment (GLSL): 1 + the color location the motion vector goes to (0: none), from mv_cur /
                             // mv_prev: the NDC distance from the previous position; with 0x80: the reactive mask instead
                             // (.z: how much this blended effect covers the pixel, its alpha; no vector); with 0x40: zero
-                            // (a draw whose inputs did not change: the camera's motion, vulkan/mvec.c mvec_still)
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
     uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
     uint8_t point_size;     // vertex, GLSL: point lists default to size 1.0
     uint8_t drs;            // PS5 GLSL: used-rectangle remap, part of the cache key
+    uint8_t rt_cap;         // vertex (GLSL): also writes each vertex's position, relative to the frame's ray tracing
+                            // origin, to the capture buffer (vulkan/raytrace.c; in the padding, as mvec_rt)
     uint32_t shared_size;   // compute: shared memory bytes (from the program's control section)
 } ShaderKey;
 
@@ -84,7 +91,7 @@ typedef struct {
     uint32_t cbuf_mask;     // hardware constant buffers read
     uint32_t cbuf_size[18];
     uint32_t cbuf_dynamic;  // cbufs indexed with a register of unknown value: bind the whole buffer
-    uint64_t cbuf_rows[18][4];  // the vec4s of each cbuf read at constant offsets (the first 256; vulkan/mvec.c mvec_still)
+    uint64_t cbuf_rows[18][4];  // the vec4s of each cbuf read at constant offsets (the first 256; vulkan/mvec.c cb_hash)
     uint32_t cbuf_rows_all;     // cbufs read at an index, or past vec4 255: any of their vec4s may be read
     int ntex;
     ShaderTexture tex[64];
@@ -93,8 +100,10 @@ typedef struct {
     bool writes_depth, uses_discard, writes_point_size;
     bool mvec;              // a motion vector variant (ShaderKey mvec / mvec_rt): its pipeline layout has the push
                             // constants of the history offsets (vulkan/mvec.c, MVEC_PUSH)
+    bool rt_cap;            // a capture variant (ShaderKey rt_cap): its layout has the capture push constants (raytrace.h)
     bool mvec_mask;         // a reactive mask variant (ShaderKey mvec_rt with 0x80): writes the motion target's .z only
     bool mvec_still;        // a still variant (ShaderKey mvec_rt with 0x40): writes zero to the motion target
+    bool hdr;               // the HDR tonemap variant: its pipeline layout has the live HDR parameters as push constants
     bool uses_gmem;         // global memory access: bind the guest heap at GMEM_BUFFER_INDEX
     bool writes_gmem;       // ... and stores to it (STG)
     bool uses_tint;         // fragment: reads the per-draw tint (buffer 19, float4[2]) applied to color target 0
@@ -109,11 +118,66 @@ typedef struct {
 #define GMEM_BUFFER_INDEX 17
 #define GMEM2_BUFFER_INDEX 20       // (Vulkan) the heap past GMEM_SPLIT: a second binding
 #define GMEM_SPLIT 0x68000000ull    // bytes in the first binding; both stay under 2 GB for the whole heap (HEAP_MAX)
-#define GSNAP_BUFFER_INDEX 21       // (Vulkan, read-only global memory) ranges of it copied at translation: exec.c gsnap
+#define GSNAP_BUFFER_INDEX 21       // (Vulkan, read-only global memory) ranges of it copied at translation: exec.c gsnap;
+                                    // in a compute shader, its constant buffers' copies (GSNAP_CS_SPAN)
+#define GSNAP_CS_SPAN 0x100000u     // ... read at addresses up to this far past the heap's window (maxwell_gmem_base +
+                                    // maxwell_gmem_size): exec.c gsnap_cs_prepare
+#define GATHER_BIAS_ID 100          // (Vulkan) the specialization constant glsl_gather moves its coordinates by (exec.c vk_gather_spec)
 extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
 // Set by the Vulkan backend before translating: global memory in two bindings (maxStorageBufferRange below the heap),
-// read-only global memory through the copied ranges at GSNAP_BUFFER_INDEX (exec.c gsnap). Both change translations.
-extern bool maxwell_gmem_split, maxwell_gmem_snap;
+// read-only global memory through the copied ranges at GSNAP_BUFFER_INDEX (exec.c gsnap; a compute shader, storing or
+// not, reads its constant buffers' copies there), or (maxwell_gmem_bda: even
+// two bindings can't cover the heap, Turnip's 128 MB) through its buffer device address: binding GMEM_BUFFER_INDEX is
+// then a uniform buffer { uint64_t address, size } and every access is checked against that size. All change
+// translations.
+extern bool maxwell_gmem_split, maxwell_gmem_snap, maxwell_gmem_bda;
+// Video > Wet grass fix (settings.h wet_fix), set by the Vulkan backend before translating. It changes the
+// translations of the game's wet lighting passes only (maxwell_wet_lighting), and is part of their ids
+// (shaders.c xlate_id), so each choice keeps its own cached translations of them.
+extern bool maxwell_wet_fix;
+bool maxwell_wet_lighting(const uint8_t *blob, size_t max_size, int stage);
+// Ray traced sun shadows (vulkan/raytrace.c), set like maxwell_wet_fix: 0 off; 1: the game's deferred sun shadow
+// passes (maxwell_rt_shadow_pass) take the traced mask in place of what their cascade lookups give; 2: the darker of
+// the two. The mask is a texture at RT_MASK_BINDING of the fragment set, a texel a pixel of the pass (.r: the share of
+// its rays that reached the sun, .b: the share that did through an alpha-tested mesh, where the cascades decide, .g: 1
+// when it is this frame's). Part of those passes' ids.
+extern int maxwell_rt_shadow;
+bool maxwell_rt_shadow_pass(const uint8_t *blob, size_t max_size, int stage);
+#define RT_MASK_BINDING 95
+// ... and the light buffer smoothed (maxwell_rt_lb, with the traced shadows): the game lights the scene at half its
+// size and its composition passes (maxwell_rt_comp_pass, all of them) take for each pixel the light of one of the four
+// texels around it, the nearest in depth. Its own hard shadow edge hides that; the traced penumbra showed it as
+// two-pixel teeth. Their lookups of a texture the mask's size go through rt_lb: where the four texels are at one depth
+// (the mask's .a) the four are interpolated, elsewhere the game's choice stands. Part of those passes' ids.
+extern int maxwell_rt_lb;
+bool maxwell_rt_comp_pass(const uint8_t *blob, size_t max_size, int stage);
+// Ray traced reflections (vulkan/raytrace.c), set like maxwell_rt_shadow: the game's light composition passes that
+// look a reflection up in the environment cube (maxwell_rt_refl_pass) mix what a traced ray found into it, by how
+// sharp the lookup is (its level of detail). The traced colour is a texture at RT_REFL_BINDING of the fragment set, a
+// texel a pixel of the pass (.a: how much of it to trust, 0 where the ray found nothing on screen). Part of their ids.
+extern int maxwell_rt_refl;
+extern char maxwell_rt_refl_max[16];  // (the most of a sharp lookup the traced colour takes, a GLSL float: "0.95f")
+bool maxwell_rt_refl_pass(const uint8_t *blob, size_t max_size, int stage);
+#define RT_REFL_BINDING 96
+// ... and the composition passes of the material classes the game gives no reflection (maxwell_rt_radd_pass) add one:
+// the traced colour already weighed by the pixel's gloss (the top 3 bits of the albedo target's alpha, which those
+// passes turn into their specular exponent), a texture at RT_RADD_BINDING. maxwell_rt_radd: its strength (0: none).
+extern float maxwell_rt_radd;
+int maxwell_rt_radd_pass(const uint8_t *blob, size_t max_size, int stage);  // (2: the characters' class)
+#define RT_RADD_BINDING 97
+// Video > Ray tracing resolution Full: the two reflection textures are the pass's size, not half of it each way (how
+// maxwell_rt_refl_pass and maxwell_rt_radd_pass read them). Part of their ids.
+extern bool maxwell_rt_refl_full;
+// Ray-traced indirect light (vulkan/raytrace.c), set like maxwell_rt_shadow: the game's light composition passes
+// (maxwell_rt_gi_pass, all twelve) add the light the nearby surfaces send back, already times the albedo, a texture
+// at RT_GI_BINDING half the pass's size each way. Part of their ids.
+extern bool maxwell_rt_gi;
+bool maxwell_rt_gi_pass(const uint8_t *blob, size_t max_size, int stage);
+#define RT_GI_BINDING 98
+// Video > Stars (settings.h stars), set like maxwell_wet_fix: the night sky's star points' brightness and size
+// (1 and 1: the game's). maxwell_stars: 1 their vertex shader, 2 their fragment shader, 0 any other; part of ids.
+extern float maxwell_star_gain, maxwell_star_size;
+int maxwell_stars(const uint8_t *blob, size_t max_size, int stage);
 // Debug: when translating the shader whose code starts at maxwell_dbg_code, output register
 // maxwell_dbg_reg as captured after the instruction at maxwell_dbg_pc (greyscale, all targets).
 extern const uint8_t *maxwell_dbg_code;

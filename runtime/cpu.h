@@ -16,7 +16,8 @@ typedef struct __attribute__((aligned(16))) Cpu {
     void *thread;            // 312: runtime thread object
     uint64_t fpcr;           // 320: guest FPCR/FPSR (portable FP/SIMD lowering only; the asm path uses the host's)
     uint64_t fpsr;           // 328
-    uint8_t _pad[512 - 336];
+    volatile uint32_t preempt;  // 336: a better thread waits for this one's core (runtime/kernel.c); loops check it
+    uint8_t _pad[512 - 340];
     __uint128_t v[32];       // 512
 } Cpu;
 
@@ -25,12 +26,14 @@ _Static_assert(offsetof(Cpu, pc) == 264, "pc");
 _Static_assert(offsetof(Cpu, nzcv) == 272, "nzcv");
 _Static_assert(offsetof(Cpu, fpcr) == 320, "fpcr");
 _Static_assert(offsetof(Cpu, fpsr) == 328, "fpsr");
+_Static_assert(offsetof(Cpu, preempt) == 336, "preempt");
 _Static_assert(offsetof(Cpu, v) == 512, "v");
 
 typedef void (*GuestFn)(Cpu *);
 
 // ---- runtime services (runtime/*.c)
 void rt_dispatch(Cpu *c);                 // call function at c->pc
+void rt_loop_preempt(Cpu *c);             // at a loop's back edge with c->preempt set: give the core to the better thread
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc);
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) __attribute__((noreturn));
 void rt_udf(Cpu *c, uint64_t pc) __attribute__((noreturn));
@@ -318,3 +321,27 @@ static inline void rt_fsub_s(Cpu *c, int d, int n, int m) {
     c->v[d] = ru;
 }
 #endif
+
+// Scalar single float from a vector register for a patch (tools/patches.py _grass_blade_lateral), whichever
+// way the SIMD was lifted.
+static inline float rt_vf32(const Cpu *c, int n) {
+    uint32_t u = (uint32_t)c->v[n];
+    float f;
+    __builtin_memcpy(&f, &u, 4);
+    return f;
+}
+
+// Scalar single FCMP for a patch (tools/patches.py _grass_blade_lateral), returning NZCV flags in bits 31..28,
+// whichever way the SIMD was lifted: through the FP helpers of simd.h on x86-64, natively on AArch64 (where
+// simd.h is only included by --simd c, so cmp_s does not exist in the default asm mode, #612).
+static inline uint64_t rt_fcmp_s(Cpu *c, float a, float b) {
+#if !defined(__cplusplus) && !defined(__aarch64__)
+    return cmp_s(c, a, b);
+#elif defined(__aarch64__)
+    uint64_t nzcv;
+    __asm__("fcmp %s1, %s2\n\tmrs %0, nzcv" : "=r"(nzcv) : "w"(a), "w"(b));
+    return nzcv;
+#else
+    return a == b ? 0x60000000ull : a < b ? 0x80000000ull : a > b ? 0x20000000ull : 0x30000000ull;
+#endif
+}

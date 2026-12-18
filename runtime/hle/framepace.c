@@ -1,4 +1,4 @@
-// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 90, 120, 144, 165, 240 or 360 frames per second, and the game's
+// Frame rate (Video > Frame rate): Off (no limit), 30, 60 (the default), 72, 80, 90, 120, 144, 165, 240 or 360 frames per second, and the game's
 // clock the same at every one of them. Shared by the macOS, Linux and Windows builds.
 //
 // How BOTW 1.8.2 keeps time (main module, runtime addresses):
@@ -39,6 +39,9 @@
 //   SAVAGEWIND_EVENT_FPS=<n>       frame rate in the events (default 0: the chosen one; 30: the console's)
 //   SAVAGEWIND_LOG_FRAMEPACE=<n>   every n clock updates: target, frame length, VFR ratio and interval
 //   SAVAGEWIND_NO_CONTROLLER_STEP=1  the controllers count presented frames (as the game does)
+//   SAVAGEWIND_GLIDE_DECAY=0       keep the paraglider's per-update velocity changes unscaled (guest behaviour) at
+//                                  all four stick-gated sites: fsub (+0x181c / +0x1824) and their fadd mirrors;
+//                                  default: scale all four by the frame ratio (experimental, confirmed in game)
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -54,6 +57,8 @@
 #include "../settings.h"
 #include "../services/action_prompt_restore.h"
 #include "../framepace.h"
+#include "../ui_layout.h"
+#include "../gamelib.h"
 #include "../window_size.h"
 #ifdef __PROSPERO__
 #include "../nvn/hd_ui_generate.h"
@@ -483,10 +488,28 @@ static const char *event_name(void) {
     return n && n < 32 && !p[n] ? p : "";
 }
 
-// Events held at the console's 30 fps whatever the chosen rate: a wait in them counts frames and can miss its end.
-//   Demo014_0: Master Kohga's entrance in the Yiga Clan hideout (Assassin_Leader) froze after "The strong, the burly..."
-//              at 120 fps, and played through at 30 (#196). It depends on the exact rate: one run at about 80 fps passed.
-static const char *const events_at_30[] = {"Demo014_0"};
+// Events held at the console's 30 fps whatever the chosen rate: a wait in them can miss its moment at another rate.
+//   Master Kohga's entrance in the Yiga Clan hideout froze after "The strong! The burly!!" (#196, #455, #533): the picture
+//   went on, the cutscene never finished. The hideout's EventTag starts Electric_Relic<WaitStable>, which calls the demo
+//   Demo347_0<Appear>; the log names the event Electric_Relic for all of it. Between Kohga's lines the demo waits for
+//   a trigger in his animation (Demo_WaitForASTriggerEvent), and that trigger exists only in the update in which the
+//   animation crosses its frame: a wait that starts a moment later never ends. Whether it does depends on the exact rate:
+//   it froze at 120 fps and with 55-70 fps, one run at about 80 fps passed, and every run at 30 played through.
+//   Electric_Relic is also the Thunder Helm quest's talks in Gerudo Town, so it is held only within `r` metres of
+//   Kohga's room (its x, z); r = 0: anywhere. (Demo014_0, held before, is a Yiga guard spotting Link, not Kohga.)
+static const struct { const char *name; float x, z, r; } events_at_30[] = {
+    {"Electric_Relic", -3481.0f, 1315.0f, 150.0f},
+    {"Demo347_0", 0, 0, 0},
+};
+
+// Link is within r metres of x, z (or r is 0)
+static bool link_near(float x, float z, float r) {
+    if (r <= 0) return true;
+    uint64_t pinfo = g_site.player_info ? *(uint64_t *)(uintptr_t)g_site.player_info : 0;
+    if (!pinfo) return false;
+    float dx = *(float *)(uintptr_t)(pinfo + 0x88) - x, dz = *(float *)(uintptr_t)(pinfo + 0x90) - z;
+    return dx * dx + dz * dz <= r * r;
+}
 
 // The event running now is one of those (and its name, logged once per event)
 static bool event_at_30(void) {
@@ -496,7 +519,8 @@ static bool event_at_30(void) {
     const char *name = event_name();
     bool hold = false;
     for (size_t i = 0; i < sizeof events_at_30 / sizeof *events_at_30; i++)
-        if (!strcmp(name, events_at_30[i])) hold = true;
+        if (!strcmp(name, events_at_30[i].name) && link_near(events_at_30[i].x, events_at_30[i].z, events_at_30[i].r))
+            hold = true;
     if (ev != last && *name) {
         last = ev;
         LOG("[event] %s%s\n", name, hold ? ": at 30 fps (its waits count frames)" : "");
@@ -504,12 +528,25 @@ static bool event_at_30(void) {
     return hold;
 }
 
-// The game's UI screen `id` exists (the screen manager's array; ids as runtime/ui/game_options.mm uses them)
-static bool screen_up(uint32_t id) {
+// The game's UI screen `id` (the screen manager's array; ids as runtime/ui/game_options.mm uses them)
+static uint64_t screen_at(uint32_t id) {
     uint64_t mgr = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
-    if (!mgr || VF(uint32_t, mgr, 0x28) <= id) return false;
+    if (!mgr || VF(uint32_t, mgr, 0x28) <= id) return 0;
     uint64_t arr = VF(uint64_t, mgr, 0x30);
-    return arr && *(uint64_t *)(uintptr_t)(arr + 8 * id);
+    return arr ? VF(uint64_t, arr, 8 * id) : 0;
+}
+
+static bool screen_up(uint32_t id) { return screen_at(id) != 0; }
+
+// MessageDialog can keep drawing its close animation after the event manager clears its active event.
+// Use the native layout draw conditions, which include the closing state (+0xfe == 3).
+static bool screen_draws(uint64_t screen) {
+    return screen && VF(uint8_t, screen, 0x100) && !VF(uint8_t, screen, 0x102) &&
+           VF(uint8_t, screen, 0xfe) && VF(uint8_t, screen, 0xff) != 2;
+}
+
+bool framepace_dialogue_ui(void) {
+    return screen_draws(screen_at(0x11)) || screen_draws(screen_at(0x4a)) || screen_draws(screen_at(0x4c));
 }
 
 // (screens: 1 the start screen, 0x38 its load and confirmation menus; 0x38 can also be used over a paused game)
@@ -517,13 +554,25 @@ bool framepace_title_ui(void) {
     if (*(uint32_t *)(uintptr_t)PAUSE_STATE) return false;
     return screen_up(1) || screen_up(0x38);
 }
+bool framepace_dlc_ui(void) { return screen_up(0x3f); }  // (screen 0x3f)
 
 // (screen 0x55: the loading screen with its tip, up from a load's start until its fade into the game is over)
 bool framepace_loading_ui(void) { return screen_up(0x55); }
+// The loading screen hides the world: not while its black fades in over it or out again (screen 0x4e, the black: 1 coming,
+// 2 up, 3 going). A wider window goes to 16:9 and back behind it: at the screen's start the world narrowed before the
+// black had covered it (#1243).
+bool framepace_loading_black(void) {
+    uint64_t black = screen_at(0x4e);
+    int state = black ? VF(uint8_t, black, 0xfe) : 0;
+    return framepace_loading_ui() && state != 1 && state != 3;
+}
 
 // (pause state 2: the pause menu's pages and the map; 4 is the quick menus over the game)
 bool framepace_menu_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 2; }
 bool framepace_map_ui(void) {
+    uint64_t screen = screen_at(0x2a);
+    int mode = ui_layout_map_mode(screen);
+    if (mode >= 0) return mode && screen_draws(screen);
     if (!framepace_menu_ui()) return false;
     uint64_t mgr = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
     if (!mgr || VF(uint32_t, mgr, 0x28) <= 0x2f) return false;
@@ -533,7 +582,57 @@ bool framepace_map_ui(void) {
     return map && VF(uint8_t, map, 0xfe) == 2;  // same active map screen as pc_cursor.c
 }
 bool framepace_quick_ui(void) { return *(uint32_t *)(uintptr_t)PAUSE_STATE == 4; }
+// A shop's panes, where they are (#599): ShopInfo_00 over a counter, ShopBtnList5_00 / ShopBtnList20_00 and ShopBG_00
+// at a merchant, ShopHorse_00 at a stable, and the list's selection box (BoxCursorTV) while one is up. The game makes
+// these screens when a shop's panel opens and drops them when it closes; each is in the screen manager [screen_mgr]
+// (+0x28 count, +0x30 screens) with its name at +0xd0 (the game's own string, in its module) and its layout at +0x30,
+// whose root pane is at +0x18. A pane (nn::ui2d::Pane): +0x20 its children's list head, linked 8 bytes into each child
+// (+0x28 the first link, +8 in a link the next), +0x58 bit 0 visible, +0x70 its global matrix (3x4, rows of 4 floats:
+// x, y in layout units at +0x7c, +0x8c), +0xb8 its name. Writes up to max (x, y) pairs and returns how many.
+static int shop_walk(uint64_t pane, int depth, float *xy, int n, int max, int *budget) {
+    uint64_t top = HEAP_BASE + kernel_heap_size();
+    if (pane < HEAP_BASE || pane + 0xd0 > top || depth > 12 || --*budget < 0 || n >= max) return n;
+    if (!(VF(uint8_t, pane, 0x58) & 1)) return n;  // (hidden, with all under it)
+    xy[2 * n] = VF(float, pane, 0x7c), xy[2 * n + 1] = VF(float, pane, 0x8c);
+    n++;
+    uint64_t head = pane + 0x20, link = VF(uint64_t, pane, 0x28);
+    for (int k = 0; k < 256 && link != head && link >= HEAP_BASE && link + 16 <= top && *budget > 0; k++) {
+        n = shop_walk(link - 8, depth + 1, xy, n, max, budget);
+        link = VF(uint64_t, link, 8);
+    }
+    return n;
+}
+
+int framepace_shop_panes(float *xy, int max) {
+    uint64_t mgr = *(uint64_t *)(uintptr_t)g_site.screen_mgr, top = HEAP_BASE + kernel_heap_size();
+    if (!mgr) return 0;
+    uint32_t count = VF(uint32_t, mgr, 0x28);
+    uint64_t arr = VF(uint64_t, mgr, 0x30);
+    if (!arr || arr < HEAP_BASE || arr + 8ull * count > top) return 0;
+    // (the list's selection box is BoxCursorTV, a screen of its own the menus share: taken while a shop is up)
+    int n = 0, budget = 2048;
+    uint64_t cursor = 0;
+    bool shop = false;
+    for (uint32_t i = 0; i < count && i < 256; i++) {
+        uint64_t sc = VF(uint64_t, arr, 8 * i);
+        if (sc < HEAP_BASE || sc + 0x100 > top) continue;
+        uint64_t name = VF(uint64_t, sc, 0xd0), layout = VF(uint64_t, sc, 0x30);
+        if (name < GUEST_LO || name >= GUEST_HI - 16 || layout < HEAP_BASE || layout + 0x20 > top) continue;
+        if (!strcmp((const char *)(uintptr_t)name, "BoxCursorTV")) cursor = layout;
+        if (memcmp((const char *)(uintptr_t)name, "Shop", 4)) continue;
+        shop = true;
+        n = shop_walk(VF(uint64_t, layout, 0x18), 0, xy, n, max, &budget);
+    }
+    if (shop && cursor) n = shop_walk(VF(uint64_t, cursor, 0x18), 0, xy, n, max, &budget);
+    return n;
+}
 bool framepace_paused(void) { return in_menu(); }
+
+// F5 (#994): 30 fps until F5 again, over the frame rate setting, for the physics puzzles that misbehave at high frame
+// rates (a chest Cryonis lifts, chains, the Sand Seal); not saved
+static _Atomic bool g_cap30;
+bool framepace_cap30(void) { return g_cap30; }
+bool framepace_cap30_toggle(void) { return g_cap30 = !g_cap30; }
 
 int framepace_target(void) {
     static int forced = -2, movie = -2, menu = -2, event = -2;
@@ -551,6 +650,7 @@ int framepace_target(void) {
     if (menu > 0 && (fps == 0 || fps > menu) && in_menu()) fps = menu;
     if (event > 0 && (fps == 0 || fps > event) && in_event()) fps = event;
     if (in_event() && event_at_30() && (fps == 0 || fps > 30)) fps = 30;
+    if (g_cap30 && (fps == 0 || fps > 30)) fps = 30;
     return fps;
 }
 
@@ -567,6 +667,17 @@ int framepace_target(void) {
 static double vsync_cap(void) {
     if (g_settings.vsync != VSYNC_ON && g_settings.vsync != VSYNC_ADAPTIVE) return 0;
     double hz = winsize_refresh_rate();
+    // SAVAGEWIND_VSYNC_MARGIN=0: the cap at the refresh rate itself. The margin is for VRR; on a fixed-rate display (the
+    // Steam Deck in Game Mode) it only costs frames: 87.6 shown at 89.9 Hz
+    static int margin = -1;
+#ifdef __APPLE__
+    // macOS: no VRR for the game's window (MoltenVK's FIFO / Metal's display sync show at the panel's fixed rate), so
+    // no margin: 59 under FIFO at 60 Hz repeated a frame every second, a wiggle in the frame times (MacBook Air)
+    if (margin < 0) margin = getenv("SAVAGEWIND_VSYNC_MARGIN") && atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
+#else
+    if (margin < 0) margin = !getenv("SAVAGEWIND_VSYNC_MARGIN") || atoi(getenv("SAVAGEWIND_VSYNC_MARGIN")) != 0;
+#endif
+    if (!margin) return hz >= 30 ? hz : 0;
     return hz >= 30 ? hz - hz * hz / 3600 : 0;
 }
 
@@ -584,17 +695,36 @@ static double on_refresh(double fps) {
 // With frame generation (Video > Frame generation, vulkan/framegen.h) a frame is made between each two the game draws,
 // presented first, and the game's half a frame later (vulkan/device.c present_wait_turn). What the frame-rate limit
 // counts is the backend's:
-//   - desktop's FSR 3: the presented frames, so the game draws at half of it (60 with 120 chosen);
+//   - desktop FSR 3 / DLSS: the presented frames, so the game draws at a fraction of it;
 //   - the PS5's MihawkGen: the game's frames, each presented twice (docs/PS5-PORT-PLAN.md M7: 60 gives ~120 presents,
 //     one every ~8.4 ms at 119.88 Hz under VRR), at most 0.5 % under half the refresh rate: 59.64 fps and 119.28
 //     presents a second at 119.88 Hz (59.94 with frame generation off; the menus' frames, not generated, keep that).
-//     Presents at exactly the refresh rate give FIFO no way to drain what
-//     queues up (each late frame leaves one more present waiting, until no window image is free: bench4-fg1.klog, the
-//     render thread waited 5.45 ms a frame to acquire one); a little under it, VRR shows each present as it comes and
-//     the queue empties. The VSync cap below (VRR's margin for frames at the refresh rate, 3.3 % at 120 Hz) is not
-//     applied: it would hold the game at 57.9 fps.
-volatile int g_fg_active;       // (vulkan/device.c: the last game frame was presented after a generated one)
+//     Presents at exactly the refresh rate give FIFO no way to drain what queues up (each late frame leaves one more
+//     present waiting, until no window image is free: bench4-fg1.klog, the render thread waited 5.45 ms a frame to
+//     acquire one); a little under it, VRR shows each present as it comes and the queue empties. The VSync cap below
+//     (VRR's margin for frames at the refresh rate, 3.3 % at 120 Hz) is not applied: it would hold the game at 57.9 fps.
+volatile int g_fg_active;       // desktop: how many frames were generated for the last one drawn, 0..3; PS5: last frame generated
 volatile int g_fg_counts_game;  // (vulkan/device.c: the backend's limit counts the game's frames: MihawkGen)
+
+// None are generated over the menus, the pause menu and the map included, and generation starts again a few frames
+// after play goes on: those frames took the pace of the presented rate, and the game's step started at half its length
+// at 144 fps (0.208 console frames instead of 0.417), then climbed back over half a second with ~70 ms owed. The
+// physics solver's microsteps jumped from 1 to 9 on the way (rt_solver_steps), and Kay Noh's metal balls jumped out
+// of the water after every pause at 120 fps and over (#425). So in play the count generated in play is kept until
+// generation starts again; 60 frames in a row in play without any (generation turned off) let it go.
+static int g_fg_play;
+static int fg_count(void) {
+    int n = g_fg_active;
+    if (n || !g_fg_play) return n;
+    extern bool menu_is_open(void);
+    if (g_settings.frame_gen == FG_OFF || framepace_paused() || framepace_title_ui() || menu_is_open()) return 0;
+    return g_fg_play;
+}
+static void fg_play_seen(void) {
+    static int none;
+    if (g_fg_active) g_fg_play = g_fg_active, none = 0;
+    else if (g_fg_play && fg_count() && ++none > 60) g_fg_play = 0, none = 0;
+}
 
 uint64_t framepace_period_ns(void) {
     int target = framepace_target();
@@ -605,7 +735,7 @@ uint64_t framepace_period_ns(void) {
         return (uint64_t)(1e9 / on_refresh(fps) + 0.5);
     }
     if (cap > 0 && fps > cap) fps = cap;
-    return (uint64_t)((g_fg_active ? 2e9 : 1e9) / on_refresh(fps) + 0.5);
+    return (uint64_t)((1 + fg_count()) * 1e9 / on_refresh(fps) + 0.5);
 }
 
 uint64_t framepace_fg_period_ns(void) {
@@ -625,7 +755,35 @@ int rt_frame_wait(void) { return framepace_on(); }
 static float g_step = 1;         // the last frame's length between presents, in console frames
 static int g_grid_streak;        // presents in a row that kept the pace
 
+// A loading screen up for minutes (#438: stuck after a Divine Beast's cutscene, the screen running, no error): what each
+// of the game's threads waits for goes to the log, at 90 s and again at 210 s of the same loading screen, so a player's
+// log shows where it stopped. SAVAGEWIND_LOAD_WATCH=<seconds> for the first dump, 0 off.
+static void load_watch(uint64_t t) {
+    extern void kernel_dump_threads(void);  // runtime/kernel.c
+    static int first = -1;
+    static uint64_t since;
+    static int dumps;
+    if (first < 0) first = env_int("SAVAGEWIND_LOAD_WATCH", 90);
+    if (!first || !framepace_loading_ui()) { since = 0; dumps = 0; return; }
+    if (!since) since = t;
+    uint64_t at = (uint64_t)(first + 120 * dumps) * 1000000000ull;
+    if (dumps < 2 && t - since >= at) {
+        LOG("[load-watch] the loading screen has been up for %d s (event %s): the game's threads\n",
+            (int)((t - since) / 1000000000ull), event_name());
+        kernel_dump_threads();
+        dumps++;
+    }
+}
+
+static float menu_speed_mult(void) {
+    if (!in_menu()) return 1.0f;
+    int speed = g_settings.menu_speed;
+    if (speed < 70 || speed > 300) return 1.0f;
+    return speed / 100.0f;
+}
+
 void framepace_presented(uint64_t t, bool on_grid) {
+    load_watch(t);
     if (!framepace_on()) return;
     static uint64_t prev;
     static double smooth;
@@ -639,7 +797,7 @@ void framepace_presented(uint64_t t, bool on_grid) {
     g_grid_streak = on_grid ? g_grid_streak + 1 : 0;
     static int fixed = -1;
     if (fixed < 0) fixed = env_int("SAVAGEWIND_NO_CONTROLLER_STEP", 0);
-    if (!fixed) *(float *)(uintptr_t)CONTROLLER_STEP = g_step;
+    if (!fixed) *(float *)(uintptr_t)CONTROLLER_STEP = g_step * menu_speed_mult();
 }
 
 // The menus' speed: every frame the game sets a GUI speed to its integer interval x 0.5: 1 at 30 fps, 0.5 at 60, and
@@ -649,7 +807,8 @@ void framepace_presented(uint64_t t, bool on_grid) {
 float rt_gui_speed(float game) {
     static int off = -1;
     if (off < 0) off = env_int("SAVAGEWIND_NO_GUI_SPEED", 0);
-    return off || !framepace_on() ? game : g_step;
+    float base = off || !framepace_on() ? game : g_step;
+    return base * menu_speed_mult();
 }
 
 // ------------------------------------------------------------------ the game's clock (ksys::VFR)
@@ -667,6 +826,16 @@ static void log_screens(void);
 // The frame's length in console frames (VFR's interval ratio as set below: 1 at 30 fps, 0.5 at 60), for game code
 // patched to scale a per-update step it doesn't scale itself
 static volatile float g_frame_ratio = 1;
+
+// TimeMgr also uses the normal clock increment for its cloud accumulator. The
+// native frame delta, time gates, and separate Blood Moon timer stay in the game.
+uint32_t rt_day_cycle_step(uint32_t bits) {
+    int length = g_settings.day_cycle_length;
+    if (length <= DAY_CYCLE_DEFAULT || length > DAY_CYCLE_MAX) return bits;
+    union { uint32_t u; float f; } step = { .u = bits };
+    step.f /= (float)length;
+    return step.u;
+}
 
 // An arrow's gravity in its fall, added once per update (tools/patches.py _arrow_gravity, #144): per console frame.
 // SAVAGEWIND_LOG_ARROW=1 logs each falling arrow's update (time, velocity before it).
@@ -686,15 +855,45 @@ uint64_t framepace_game_frame(void) { return __atomic_load_n(&game_frames, __ATO
 static uint64_t shown_frames;
 uint64_t framepace_shown_frame(void) { return __atomic_load_n(&shown_frames, __ATOMIC_RELAXED); }
 
-// The physics step's solver microsteps (tools/patches.py _solver_steps, #161): the game asks for delta frame x 6 (6 at
-// 30 fps, 2 at 120), the same microstep length at any frame rate; the runtime gives 6 / sqrt(delta frame) on shorter
-// steps (8.5 at 60 fps, 12 at 120). With the game's count the solver gave way to what touches Link more and more as the
-// steps got shorter: a held cucco over his head cut his jump to 0.25 m at ~90 fps (0.63 at 30); 6 a step still left
-// 0.56, 6 / sqrt the 0.64 of 30 fps (SAVAGEWIND_SOLVER_STEPS=0: the game's count).
+// The paraglider's stick-gated update subtracts its OverSpeedDec parameter from velocity +0x181c / +0x1824 once per
+// guest update, with no time step (1.9.0 0x7000c866f0 / 0x7000c867b4): above 30 fps that bleeds a windbomb launch's
+// momentum ~9x faster than at 30. The subtraction is scaled by the frame's length in console frames by default;
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled subtraction. At 30 fps (ratio 1) both are the guest's own
+// subtraction, bit for bit. The symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_dec(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v - dec;
+    return v - dec * g_frame_ratio;
+}
+
+// The fadd mirrors of the two sites above: when a component's target is non-positive and it has fallen to or below
+// that target, the guest ADDS OverSpeedDec instead of subtracting it (1.9.0 0x7000c86718 / 0x7000c867dc). Scaling
+// the addition by the frame's length makes both directions agree; without it the negative component still loses
+// momentum at the raw rate while the positive one is scaled. The SAME read-once option controls all four sites:
+// SAVAGEWIND_GLIDE_DECAY=0 restores the guest's unscaled addition. At 30 fps (ratio 1) both are bit for bit the
+// guest's own addition. No sign/abs logic; the symmetric fix has been confirmed working in game.
+float rt_glide_overspeed_add(float v, float dec) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_GLIDE_DECAY", 1) != 0;
+    if (!on) return v + dec;
+    return v + dec * g_frame_ratio;
+}
+
+// The physics step's solver microsteps (tools/patches.py _solver_steps, #161, #425): the game asks for delta frame x 6,
+// rounded (1.9.0 0x700156f930): 6 at 30 fps, 3 at 60, 2 at ~90, 1 or 2 at 120 (its delta frame wobbles around 0.25),
+// 1 from ~150. Holding a cucco over his head, Link's jump (0.61-0.63 m at 30 fps) depends on that count: 2 gave 0.13-0.20,
+// 3 0.25, 4 0.42, 6 0.51-0.56, 1 0.56-0.61, 10-12 0.62-0.64. And many microsteps a second keep a Magnesis door on its
+// hinges: Oman Au's doors opened in 1 of 5 tries with 12 a step at 120 fps (1440 a second), and every time with 1, 6
+// (720) or the game's count, also at ~190 fps. So up to ~75 fps the runtime gives 6 / sqrt(delta frame) (6 at 30, 8.5
+// at 60: the door opens, the cucco 0.64), above that 1 (90 fps: cucco 0.61, 120-140: 0.59, the doors open). (The
+// border is past 60 so that 60 fps, whose delta frame wobbles around 0.5, keeps one count.) SAVAGEWIND_SOLVER_STEPS=0:
+// the game's count.
 float rt_solver_steps(float delta_frame, float per_frame) {
     static int keep = -1;
     if (keep < 0) keep = env_int("SAVAGEWIND_SOLVER_STEPS", 1) != 0;
-    return keep && delta_frame > 0 && delta_frame < 1 ? per_frame / sqrtf(delta_frame) : delta_frame * per_frame;
+    if (!keep || delta_frame <= 0 || delta_frame >= 1) return delta_frame * per_frame;
+    return delta_frame >= 0.4f ? per_frame / sqrtf(delta_frame) : 1.0f;
 }
 
 // Keyframed bodies' turn (tools/patches.py _kf_angle, #209): the angle of a keyframed body's turn toward its target,
@@ -707,6 +906,115 @@ float rt_kf_angle(uint64_t q) {
     float w = fabsf(v[3]);
     if (!g_kf_angle) return w >= 1.0f ? 0.0f : 2.0f * acosf(w);
     return 2.0f * atan2f(sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), w);
+}
+
+// Havok's deactivation at the console's pace (tools/patches.py _phys_tick, _phys_motion_tick; #398). Havok judges
+// whether a body has come to rest once per physics step, and the game takes one step a frame:
+//   - a body's island goes to sleep after 6 checks in a row (every 4 steps; every 16 for the far one) within 2 cm (8 cm)
+//     of where it was: 24 steps, 0.8 s at 30 fps and 0.07 s at 360 (hkpMotion +0xd counts them, the world's +0x3ef
+//     paces the checks' flags);
+//   - in its last step the solver slows a body under its deactivation class's speed by a multiplier (0.97 to 0.94) and
+//     stops it under the class's sleep speed (hkpWorld + 0x314, 0x20 a class: +8 the multiplier, +0xc the sleep speed
+//     as a fraction of the class's speed, 1.9.0 0x7000148834). From rest a body gains gravity x the step in a step: at
+//     360 fps a twelfth of a console frame's, under the sleep speed, so it was stopped again every step.
+// In Ree Dahee Shrine the ball lands rolling up the long ramp and stops for a moment before rolling back: above ~120 fps
+// it fell asleep there, and never moved again (at 60 fps, as on the console, it rolls back down to its switch).
+// The runtime counts console frames for each physics world (the frame's length, slow motion left out, as the arrows do)
+// and lets only the steps that complete one count a check: every step at 30 fps (the console's and the game's code), one
+// step in 2 at 60, one in 12 at 360. The solver's slowing and stopping go on in every step, scaled to its length r in
+// console frames (at most 1): the multiplier to the power r and the sleep speed x r, since what a step adds to a body's
+// speed is in proportion to its length; a body is slowed as much a second as on the console and stopped when it would be
+// there, and the steps between two console frames still damp what's held between pushes (a floor switch Link stands on).
+// SAVAGEWIND_PHYS_TICK=0: every step and the game's values (as before).
+#define PHYS_WORLDS 8
+#define PHYS_SOLVER_INFO 0x2b0  // hkpWorld: its hkpSolverInfo (what the bodies' check is handed)
+#define PHYS_CLASSES 0x314      // hkpWorld: the solver's 6 deactivation classes, 0x20 bytes each
+typedef struct {
+    uint64_t world;    // (0: free)
+    float frames;      // console frames since the last step that completed one
+    int tick;          // this step completes one
+    float game[6][2];  // the game's multiplier and sleep speed for each class
+    float put[6][2];   // what was put there for the last step
+    float put_r;       // the step length they were scaled for
+} PhysWorld;
+static PhysWorld g_phys[PHYS_WORLDS];
+static int g_phys_tick = -1;
+
+RT_ON_RESET(phys_tick_reset) { memset(g_phys, 0, sizeof g_phys); }
+
+static PhysWorld *phys_world(uint64_t world, bool add) {
+    for (int i = 0; i < PHYS_WORLDS; i++) {
+        uint64_t w = __atomic_load_n(&g_phys[i].world, __ATOMIC_ACQUIRE);
+        if (w == world) return &g_phys[i];
+        uint64_t none = 0;
+        if (!w && add && __atomic_compare_exchange_n(&g_phys[i].world, &none, world, false, __ATOMIC_ACQ_REL,
+                                                     __ATOMIC_ACQUIRE)) {
+            LOG("[phys] world %#llx: deactivation at the console's pace\n", (unsigned long long)world);
+            return &g_phys[i];
+        }
+        if (!w && !add) return NULL;
+        if (!w && none == world) return &g_phys[i];  // (another thread added it)
+    }
+    return NULL;
+}
+
+// A world's step (its deactivation counter's update): whether it completes a console frame (the counter and the
+// checks go on), with the solver's slowing and stopping scaled to the step
+int rt_phys_tick(uint64_t world) {
+    if (g_phys_tick < 0) g_phys_tick = env_int("SAVAGEWIND_PHYS_TICK", 1) != 0;
+    if (!g_phys_tick) return 1;
+    PhysWorld *p = phys_world(world, true);
+    if (!p) return 1;
+    float r = g_frame_ratio;
+    if (!(r > 0) || r > 1) r = 1;  // (a frame of 1/30 s or longer: the game's values, as on the console)
+    p->frames += r;
+    int tick = p->frames >= 0.999f;
+    if (tick) p->frames = fmaxf(p->frames - 1, 0);
+    p->tick = tick;
+    for (int i = 0; i < 6; i++) {
+        float *m = (float *)(uintptr_t)(world + PHYS_CLASSES + 0x20 * i + 8);
+        if (m[0] != p->put[i][0] || m[1] != p->put[i][1]) p->game[i][0] = m[0], p->game[i][1] = m[1], p->put_r = 0;
+        if (r == p->put_r) continue;  // (already scaled for this length)
+        m[0] = p->put[i][0] = r == 1 ? p->game[i][0] : powf(p->game[i][0], r);
+        m[1] = p->put[i][1] = p->game[i][1] * r;
+    }
+    p->put_r = r;
+    return tick;
+}
+
+// A body's deactivation check (handed the world's solver info): whether its world's step completes a console frame
+int rt_phys_ticked(uint64_t solver_info) {
+    PhysWorld *p = g_phys_tick > 0 ? phys_world(solver_info - PHYS_SOLVER_INFO, false) : NULL;
+    return !p || p->tick;
+}
+
+// A player demo move's arrival (tools/patches.py _demo_move_arrive, #364): the move that walks Link in a cutscene ends
+// when the distance left is under the body's speed, given in metres per console frame: one console frame of walking.
+// Leaving the Shrine of Resurrection above ~100 fps, Link came within 0.185 m of the rail's point at its first node
+// (0.169 at 120 fps, measured; rt_rail_point_radius has why the point was that close), and the walk ended halfway, Link
+// standing still for the rest of the scene. The game's other end test (2 x speed x delta frame) already follows the step;
+// this one now does too: one frame of walking at the frame's length, at most a console frame's, so 30 fps (and slower)
+// keeps the game's test. SAVAGEWIND_DEMO_ARRIVE=0: the game's own.
+float rt_demo_move_arrive(float speed, float delta_frame) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_DEMO_ARRIVE", 1) != 0;
+    if (!on || !(delta_frame > 0) || delta_frame >= 1) return speed;
+    return speed * delta_frame;
+}
+
+// A player rail move's point (tools/patches.py _rail_point_radius, #364). Link walks to a point on the rail
+// (PlayerRailMove, 1.9.0 0x7000c89cec), and the point moves on by half a radius whenever Link is within the radius of it.
+// The radius is the delta frame the player stored that frame, in metres: 1 at 30 fps, 0.17 at 180. At a rail node the
+// point starts along the next segment from rest and speeds up in the rail's own time, so the smaller the radius, the
+// closer Link came to it before it got away: 0.72 x the radius at 60 fps, 0.49 at 100, and at 180 (the game's step held
+// at 180 fps) 0.03 m, under the move's own end test (the distance growing again within two frames of walking), and the
+// walk out of the Shrine of Resurrection ended at the rail's first node, Link standing still for the rest of the scene.
+// The radius is at least the console's 1 m, so the point waits at the distance it does at 30 fps; slower than 30 fps
+// keeps the game's larger one. SAVAGEWIND_RAIL_RADIUS=0: the game's own.
+float rt_rail_point_radius(float radius) {
+    static int on = -1;
+    if (on < 0) on = env_int("SAVAGEWIND_RAIL_RADIUS", 1) != 0;
+    return on && radius < 1.0f ? 1.0f : radius;
 }
 
 // The sound system's frame (tools/patches.py _snd_frame_floor, #145): the game gives it the delta frame, at least 0.5
@@ -773,6 +1081,32 @@ int rt_surf_jump_request(uint64_t controller) {
     return 1;
 }
 
+// A stale actor in the game's target manager was ignored (tools/patches.py _stale_actor_helper / _stale_actor_target,
+// #391, #393): the game would have crashed on it. Logged the first five times, then each power of two.
+void rt_stale_actor(void) {
+    static uint32_t n;
+    uint32_t k = __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED);
+    if (k <= 5 || (k & (k - 1)) == 0) LOG("[game] a stale actor in the target manager was ignored (%u so far)\n", k);
+}
+
+int rt_actor_link_valid(uint64_t actor) {
+    uint64_t top = HEAP_BASE + kernel_heap_size();
+    if ((actor & 7) || actor < HEAP_BASE || actor + 0x578 > top) {
+        rt_stale_actor();
+        return 0;
+    }
+    uint64_t link = *(const uint64_t *)(uintptr_t)(actor + 0x570);
+    if ((link & 7) || link < HEAP_BASE || link + 0x90 > top) {
+        rt_stale_actor();
+        return 0;
+    }
+    uint64_t param = *(const uint64_t *)(uintptr_t)(link + 0x88);
+    if ((param & 7) || param < HEAP_BASE || param + 0x770 > top) {
+        rt_stale_actor();
+        return 0;
+    }
+    return 1;
+}
 
 void rt_vfr_update(uint64_t vfr) {
     prompt_live_tick();
@@ -794,6 +1128,7 @@ void rt_vfr_update(uint64_t vfr) {
         LOG("[ui] screen: %s\n", names[ui]);
         ui_state = ui;
     }
+    gamelib_sync();
     {
         extern uint64_t renderer_present_count(void);
         static uint64_t presented = ~0ull;
@@ -804,6 +1139,8 @@ void rt_vfr_update(uint64_t vfr) {
     if (nvn_timeline()) LOG("[tl] %.3f %x vfr\n", plat_now_ns() / 1e6, kernel_current_thread_handle());
     extern uint64_t g_fs_vfr;  // (SAVAGEWIND_FRAME_LOG=2, nvn/objects.c)
     g_fs_vfr = plat_now_ns();
+    extern void freecam_frame(void);  // (hle/freecam.c)
+    freecam_frame();
     clock_probe(vfr);
     log_screens();
     extern void input_cam_frame(float ratio);  // runtime/hle/input.c: the mouse's motion in the frame, for the cameras
@@ -833,6 +1170,7 @@ void rt_vfr_update(uint64_t vfr) {
         real = given = 0;
         last_target = -1;
     } else {
+        fg_play_seen();
         if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
         double period = framepace_period_ns() / 1e9;
         int target = framepace_target();
@@ -852,11 +1190,26 @@ void rt_vfr_update(uint64_t vfr) {
         last_step = step;
         ratio = (float)(step * 30);
     }
+    {   // (testing) SAVAGEWIND_DEBUG_FIXED_STEP=<fps>: the game's step is always that frame rate's, whatever the real
+        // one: its logic runs as at that rate (slower or faster than real time), for frame-rate bugs a PC can't reach
+        static double fixed = -1;
+        if (fixed < 0) {
+            const char *e = getenv("SAVAGEWIND_DEBUG_FIXED_STEP");
+            fixed = e && atof(e) > 0 ? atof(e) : 0;
+            if (fixed > 0) LOG("[framepace] the game's step fixed at %.1f fps (testing)\n", fixed);
+        }
+        if (fixed > 0 && !paused) ratio = (float)(30.0 / fixed);
+    }
     bool held = VF(uint8_t, vfr, VFR_OVERRIDE) && ratio > 1;  // (stage loading: the game asks for single steps)
     if (held) ratio = 1;
+    extern bool freecam_active(void);
+    extern float assists_speed_scale(float ratio, bool active);
+    if (freecam_active()) ratio = 0.001f;  // (the free camera: the world nearly stops)
+    bool speed_active = !paused && !held && !freecam_active() && !in_menu() && !in_event() && g_settings.game_speed != 100;
+    if (speed_active) ratio = assists_speed_scale(ratio, true);
     if (!paused) {
         given += ratio / 30.0;
-        if (held || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
+        if (held || speed_active || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
     }
     // The interval switches some of the game's code between its 60 fps and 30 fps ways: only on a lasting change of
     // the frame rate (above ~43 fps: 1; below ~35: 2; below ~23: 3), never back and forth from one frame to the next.

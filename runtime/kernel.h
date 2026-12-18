@@ -2,6 +2,7 @@
 #pragma once
 #include <setjmp.h>
 
+#include "ksync.h"
 #include "rt.h"
 
 #define STACK_BASE 0x7200000000ull
@@ -46,16 +47,18 @@ struct KThread {
     uint32_t wait_tag, wait_result;
     KThread *wnext;
     KThread *snext;        // in WaitSynchronization (g_syncwaiters)
-    pthread_cond_t cond;   // each thread sleeps on its own condition; wakers signal it directly
+    KCond cond;   // each thread sleeps on its own condition; wakers signal it directly
     // in-place reboot (kernel_stop_threads): thread_main's setjmp point, where the thread unwinds to and ends
     jmp_buf unwind;
     bool started, finished;
     KThread *anext;        // every thread of this boot (g_klock)
     // core scheduling (runtime/kernel.c "cores"): the core it runs on, the one it holds (-1: none) and its turn
     int core_held;
+    int core_waiting;  // the core it waits for in core_acquire (-1: none), for the thread dump
     uint64_t core_ticket;
     bool off_cores;  // runs beside the cores, never holding one (kernel_thread_off_cores)
     KTimes times;
+    void *dcache;    // dispatch.c: this thread's table of call targets (cpuopts bit 1024), allocated at its first miss
 };
 
 typedef struct KSharedMem {
@@ -72,8 +75,9 @@ typedef struct {
     uint64_t addr, size;
 } KTransferMem;
 
-extern pthread_mutex_t g_klock;
-void klock(void);  // pthread_mutex_lock(&g_klock), with a short spin first (kernel.c)
+extern KMutex g_klock;
+#define kunlock() kmutex_unlock(&g_klock)
+void klock(void);  // kmutex_lock(&g_klock) (kernel.c)
 extern KThread *g_waitlist;
 
 KObject *handle_get(uint32_t h);
@@ -89,7 +93,7 @@ void kernel_sleep_until_ns(uint64_t t);  // host code on a guest thread waits un
 // for the GPU), between these two: its core is let go meanwhile, as the console's GPU works beside the CPU cores
 void kernel_host_work_begin(void);
 void kernel_host_work_end(void);
-// (profiling, runtime/sampler.c) the host threads of the guest threads running now: up to max, with their handles
+// (profiling, runtime/prof_sampler.c) the host threads of the guest threads running now: up to max, with their handles
 // and entry points; returns how many
 int kernel_running_threads(pthread_t *host, uint32_t *handle, uint64_t *entry, int max);
 void kernel_sample_host_thread(void);  // (profiling) the calling host thread is sampled too (handle 0xf000 + n)
@@ -102,3 +106,8 @@ uint64_t kernel_heap_size(void);  // bytes from HEAP_BASE set by SetHeapSize
 typedef struct { uint32_t handle; int prio, core; uint64_t entry; KTimes times; } KThreadTimes;
 int kernel_thread_times(KThreadTimes *out, int max);
 void kernel_romfs_read_done(uint64_t ns, uint64_t bytes);  // runtime/services/fs.c: a RomFS read for the calling thread
+void kernel_memory_setup(int mb);  // game_memory_mb (0: the game's own 3120 MB); once, at start, before the renderer
+uint64_t rt_game_heap_size(void);  // the heap the game asks for (tools/patches.py _game_heap_size)
+uint64_t rt_game_heap_grow(uint64_t size);  // a resource heap's size with game_memory_mb (tools/patches.py _game_heap_grow)
+uint64_t rt_game_texture_pool(uint64_t size);  // the models' texture pool with game_memory_mb (the same)
+uint64_t rt_game_resource_heap(uint32_t size, int which);  // ForResourceS (0) / L (1) / StarterPackMgr (2, 3 at the title), the same
