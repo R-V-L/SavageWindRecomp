@@ -154,8 +154,9 @@ void fmt_val(char *buf, size_t cap, const char *fmt, float v) {
 }
 
 bool build_fps_panel(const PerfStats &s, float sc, bool bgra) {
-    int panel_w = (int)lroundf(276.0f * sc);
-    int panel_h = (int)lroundf(58.0f * sc);
+    float cap = 21.0f * sc;
+    int panel_w = (int)lroundf(300.0f * sc);
+    int panel_h = (int)lroundf(cap * 2.0f + 16.0f * sc);
     if (panel_h < 28) panel_h = 28;
     if (panel_w < 140) panel_w = 140;
     size_t bytes = (size_t)panel_w * (size_t)panel_h * 4;
@@ -175,7 +176,7 @@ bool build_fps_panel(const PerfStats &s, float sc, bool bgra) {
     int pad = (int)lroundf(12.0f * sc);
     char line[96];
     snprintf(line, sizeof line, "%.1f FPS   %.1f ms", (double)(s.fps + s.fps_generated), (double)s.frame_ms_avg);
-    draw_text(c, line, pad, 0, 23.0f * sc, (float)(panel_w - pad * 2), kText, nullptr, nullptr, true, 0, panel_h);
+    draw_text(c, line, pad, 0, cap, (float)(panel_w - pad * 2), kText, nullptr, nullptr, true, 0, panel_h);
     g_canvas_w = panel_w;
     g_canvas_h = panel_h;
     return true;
@@ -187,11 +188,12 @@ bool build_full_panel(const PerfStats &s, const Ps5PerfExtra &x, float sc, bool 
     if (panel_w < 260) panel_w = 260;
     int pad = (int)lroundf(14.0f * sc);
     int gap = (int)lroundf(7.0f * sc);
-    int header_cap = (int)lroundf(30.0f * sc);
-    int body_cap = (int)lroundf(17.0f * sc);
-    int graph_h = (int)lroundf(72.0f * sc);
-    int line_h = (int)lroundf(26.0f * sc) + 1;
-    int panel_h = (int)lroundf(286.0f * sc);
+    int header_cap = (int)lroundf(29.0f * sc);
+    int body_cap = (int)lroundf(16.0f * sc);
+    int header_h = (int)lroundf((float)header_cap * 1.95f);
+    int line_h = (int)lroundf((float)body_cap * 2.1f) + 1;
+    int graph_h = (int)lroundf(70.0f * sc);
+    int panel_h = pad * 2 + header_h + gap + graph_h + gap + line_h * 3;
     if (panel_h > 590) panel_h = 590;
     if (panel_h < 140) panel_h = 140;
     size_t bytes = (size_t)panel_w * (size_t)panel_h * 4;
@@ -240,7 +242,7 @@ bool build_full_panel(const PerfStats &s, const Ps5PerfExtra &x, float sc, bool 
     snprintf(line, sizeof line, "GPU %s  %s   SoC %s", e, f, soc);
     draw_text(c, line, pad, y, (float)body_cap, (float)inner_w, kGreen);
     y += line_h;
-    snprintf(line, sizeof line, "Rails %s   fan %s   %d cores", total, fan, x.cpu_cores);
+    snprintf(line, sizeof line, "Power %s   fan %s   %d cores", total, fan, x.cpu_cores);
     draw_text(c, line, pad, y, (float)body_cap, (float)inner_w, kMuted);
     g_canvas_w = panel_w;
     g_canvas_h = panel_h;
