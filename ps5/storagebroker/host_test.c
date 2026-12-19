@@ -24,7 +24,7 @@ static void test_video_mode(void)
         { SB_MAGIC, SB_GET_VIDEO_MODE, 1, 0, 0 },
         { SB_MAGIC, SB_GET_VIDEO_MODE, 0, 1, 0 },
         { SB_MAGIC, SB_GET_VIDEO_MODE, 0, 0, 1 },
-        { SB_MAGIC, SB_GET_VIDEO_MODE + 1, 0, 0, 0 },
+        { SB_MAGIC, SB_SENSORS + 1, 0, 0, 0 },
     };
     int mode = -1;
     check(sb_connect(&client) == 0 && sb_get_video_mode(&client, &mode) == 0 && mode == 6,
@@ -43,6 +43,13 @@ static void test_video_mode(void)
               i == 3 ? "unknown operation closes connection" : "video mode rejects request fields");
         sb_close(&client);
     }
+    struct sb_sensors sensors;
+    check(sb_connect(&client) == 0 && sb_sensors(&client, 1234, &sensors) == -ENOSYS,
+          "sensors query reaches broker (host build unavailable)");
+    sb_close(&client);
+    check(sb_connect_version(&client, 10) == 0 && sb_sensors(&client, 1234, &sensors) == -EPROTONOSUPPORT,
+          "version 10 rejects sensors");
+    sb_close(&client);
 }
 static int list_has(const unsigned char *buffer, int length, const char *name, uint32_t type)
 {

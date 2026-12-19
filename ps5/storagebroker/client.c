@@ -97,7 +97,7 @@ int sb_connect(struct sb_client *c) { return sb_connect_version(c, SB_VERSION); 
 static int request(struct sb_client *c, uint32_t op, const char *path,
                    void *data, uint32_t length, uint64_t offset, uint64_t *value)
 {
-    struct sb_request req = { SB_MAGIC, op, 0, length, offset };
+    struct sb_request req = { SB_MAGIC, op, 0, op == SB_SENSORS ? 0 : length, offset };
     struct sb_reply reply;
     int rc;
     if (!c || c->fd < 0 || length > SB_MAX_TRANSFER || (length && !data &&
