@@ -2,7 +2,8 @@
 
 `SAVAGEWIND_VK_CPU_OPTS` is one mask of switches for the work the render thread does before each draw. With no
 variable the mask is 3312 (`CPU_OPTS_DEFAULT`: every bit but 512, the material cache off); `SAVAGEWIND_VK_CPU_OPTS=0`
-runs the code as it was before the mask. The bits are independent of each other.
+runs the code as it was before the mask. The bits are independent of each other. On PS5, where a launched title has no
+environment control, `vk_cpu_opts = N` in `savagewind.ini` sets the same mask (`-1` keeps the platform default).
 
 Measured on Beta 1 (5600X + RTX 3060, 1920x1080, Original preset, the same build with 0 and 3312 interleaved over two
 rounds): Plateau 143.4 -> 152.0 fps (+6.0%), Castle 136.4 -> 142.8 (+4.7%), Hateno 153.8 -> 157.0 (+2.1%), Rito Village

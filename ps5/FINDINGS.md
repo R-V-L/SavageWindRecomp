@@ -1714,3 +1714,55 @@ Warm start and final logs (`e380016`):
 
 Open: package-cache default is now off; the a6d2 first-start black-screen caveat and B/X/Y on-screen action-prompt
 checks remain open.
+
+## 2026-12-19 — 4K power: view-format lists (DCC), benchmark power telemetry and scripted title input (192.168.1.37, `61c1c48`)
+
+Runtime commits `1b52cbf` and `61c1c48` (bundled storage broker unchanged at `61ba83fa…`; eboot
+`b8027c39983601be5ac18108d229297d5ad234cb92440befeec9dac3753d754e`, 143,810,605 bytes):
+- `device.c`: view-format lists are on by default on PS5 (`[vk] view format lists on`), keeping DCC on colour
+  targets; `vk_lean_usage = 0` in `savagewind.ini` or `SAVAGEWIND_VK_LEAN_USAGE=0` turns them off for A/B.
+- `benchmark_ps5.c` + `perfmon_ps5.c`: the built-in benchmark starts the storage-helper sensor sampling itself and
+  averages power rails, CPU/GPU clocks, CPU load, CPU/SoC temperatures and fan duty over measured frames, in
+  `benchmark/last.txt` and the `result` line (`power_total_w`, `power_gpu_w`, `cpu_mhz`, `gpu_mhz`, `cpu_total_pct`,
+  `cpu_game_pct`, `cpu_temp_c`, `soc_temp_c`, `fan_pct`); `gpu_prof_route = N` requests one per-pass GPU profile at
+  measured-route second N.
+- `input.c` + `benchmark_ps5.c`: script and auto-continue buttons are applied after `act_poll` and no longer gated by
+  window focus, and the benchmark injects its title-screen A/B input even with `start_at_continue`; benchmark input
+  changes are logged with `[input] ... script ... auto ... menu ...`. The benchmark route now completes unattended
+  (title → loading → settling → route; warm `[gamecode]` start 4.4 s).
+- `exec.c`/`settings`: diagnostic `vk_cpu_opts` and `vk_stage_reuse` ini aliases for the existing CPU-preparation
+  mask; `render_profile` no longer enables the per-draw `SDL_GetTicksNS` timers.
+
+View-format lists/DCC A/B on the Great Plateau benchmark route (4K output, FSR 1 Ultra Quality, internal 2954×1662,
+HDR on, frame generation off, 60 fps cap, no `shot.txt`; 20 s settling + 60 s measured; `perf_overlay = off`,
+`start_at_continue = 0`; interleaved off/on/off/on, summaries in `ps5/evidence/opt/bench-clean-dcc-*.txt`):
+| run | GPU mean/p95 (ms) | rails total / GPU rail (W) | frame mean/p95/p99 (ms) | on-time | hitches |
+| --- | --- | --- | --- | --- | --- |
+| off O1 | 10.78 / 11.17 | 152.4 / 64.1 | 16.966 / 17.030 / 17.068 | 100.0% | 0 |
+| on N1 | 10.26 / 10.69 | 151.0 / 62.9 | 16.966 / 17.021 / 17.057 | 100.0% | 0 |
+| off O2 | 10.71 / 11.13 | 153.2 / 64.2 | 16.966 / 17.024 / 17.059 | 100.0% | 0 |
+| on N2 | 10.32 / 10.73 | 151.4 / 63.3 | 16.966 / 17.023 / 17.059 | 100.0% | 0 |
+
+Average off→on: GPU 10.75→10.29 ms (-0.46 ms, -4.2%; p95 11.15→10.71), rails total 152.8→151.2 W (-1.6 W, -1.0%),
+GPU rail 64.15→63.10 W (-1.05 W). Clocks stayed at 3200/2230 MHz, fan 23%, CPU 67–68 °C, SoC 54–56 °C; render CPU
+10.32/10.31→10.25/10.25 ms, guest 35.15/36.02→35.63/34.82 ms. Frame pacing was unchanged and all runs held the
+60 fps cap with 100% on-time frames and 0 hitches; internal resolution never stepped. An earlier single-run saved-view
+probe had shown a larger drop (146.7→140.5 W, GPU 9.7→9.0 ms); the interleaved benchmark result above is the
+controlled one.
+
+Visual check: `shot.txt` route captures at route 10/30/50 s on DCC-off and DCC-on (two on runs) showed clean ground,
+foliage, trees, grass, UI and HDR output; no `view format ... not in its list` fallback lines appeared. The captures
+themselves added ~43 ms render-thread stalls and three ~1.35 s `command translation` hitches to the scored route, so
+the timing/power A/B above was run without `shot.txt` (`ps5/evidence/opt/bench-shots-*.txt` are those runs).
+
+Validation and cleanup: built from `61c1c48` with `PS5_GAMECODE=console bash ps5/tools/build-game.sh`; deployed
+`/data/homebrew/PPSA90212/eboot.bin` `b8027c39…` (143,810,605 B) and `storagebroker.elf` `61ba83fa…` (156,536 B)
+hashes verified on console; `tools/test_ps5_triage.sh` and `python3 tools/i18n_check.py` passed. The user's original
+`savagewind.ini` restored byte-for-byte (`perf_overlay = full`, `start_at_continue = 0`, `sharp_text_font = 0`,
+`control = 0`); test copies and shots removed (`save/`, `import/` untouched), `benchmark.txt` and `benchmark/`
+removed, temporary `ps5vkctl`/`klogsrv` payload slots and `/data/ps5vkctl.log` removed; user-owned
+`local/lpz_framegen-4` and `local/capturesps5` kept.
+
+Open: the earlier view-format-list corruption was observed on an older RADV build (`.39`); current Mesa 26.2.0 passed
+the benchmark-route captures, but wider scene coverage remains advisable before changing public release notes beyond
+the opt-out switch. PR #153 (NaN-aware min/max/saturate) was not included here.

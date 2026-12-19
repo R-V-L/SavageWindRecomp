@@ -63,7 +63,7 @@ with a PS5 A/B receipt. No PR is assumed beneficial on the PS5 until measured th
 
 | PR | Change | Notes for PS5 | When |
 |---|---|---|---|
-| #154 | Render-target view-format lists, keeps DCC on AMD | Measured on RADV iGPUs; enabled by default only on iGPUs, so the PS5 (discrete-like RDNA2) needs an explicit enable and A/B. | M6 |
+| #154 | Render-target view-format lists, keeps DCC on AMD | Done on PS5 in `61c1c48`: default on after 4K benchmark A/B (GPU 10.75→10.29 ms, rails 152.8→151.2 W; `vk_lean_usage = 0` turns it off). | M6 |
 | #155 | Image barriers between passes instead of a full barrier | Avoids a per-pass L2 flush on RADV. Overlaps #189 in `runtime/nvn/vulkan/exec.c`. | M6 |
 | #153 | NaN-aware min/max/saturate, ~18 % fewer shader instructions | Measured on Radeon 660M/RADV; compatible with #154/#155. Changes shader translation, so shader caches (D6) are invalidated. | M6 |
 | #189 | Recorder thread for driver calls, barrier before the window pass | Changes submission/present order: re-check VideoOut/VRR pacing (D4, M7). Overlaps #155, #128, #111, #83. | M6, after #155 |
@@ -475,9 +475,12 @@ outside the Shrine of Resurrection (`test_warp.c` "plateau"), presses A on the t
 lets the world settle 20 s, then measures 60 s of camera turning (5 s still, 20 s right, 3 s up, 3 s down, 20 s left,
 9 s still) and closes the game. Summary: `benchmark/last.txt` (mean/p50/p95/p99 frame time, on-time share, hitches by
 cause, render/guest CPU and GPU per frame, and the difference from the previous run's mean and p95 with "agree
-within 2 %" or not); one line per run in `benchmark/history.txt`. Measurement: `runtime/frametime.c` (`[vk]`,
-`[hitch]` and `[perf]` lines, FINDINGS 2026-10-28 "M6 measure1"). The PS5 title precompiles every shader before the
-game runs at its first start and after a translator/driver change (D6; `precompile_shaders = 0` turns it off).
+within 2 %" or not); one line per run in `benchmark/history.txt`. On PS5 the summary and `result` line also average
+the storage helper's power rails, CPU/GPU clocks, CPU load, CPU and SoC temperatures and fan duty over the measured
+frames; `gpu_prof_route = N` in `savagewind.ini` requests one per-pass GPU timestamp capture at measured-route second
+N. Measurement: `runtime/frametime.c` (`[vk]`, `[hitch]` and `[perf]` lines, FINDINGS 2026-10-28 "M6 measure1") and
+FINDINGS 2026-12-19 "4K power". The PS5 title precompiles every shader before the game runs at its first start and
+after a translator/driver change (D6; `precompile_shaders = 0` turns it off).
 
 ### M7 — MihawkGen 2× and VRR at 120
 D7 backend; frame pacing in `runtime/hle/framepace.c` for real + generated presents under VRR.

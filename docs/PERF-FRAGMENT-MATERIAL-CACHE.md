@@ -12,6 +12,7 @@ original preparation path. Mode 1 retains a conservative reference that requires
 the same program and all buffer ranges; it is for comparison, not the proposed
 material strategy. Vertex and compute preparation still use `stage_set`.
 `SAVAGEWIND_VK_NO_SET_CACHE` disables this cache as well as the existing cache.
+In `savagewind.ini`, `vk_stage_reuse = 0/1/2` selects the same mode on PS5; the default remains 0.
 
 For a developer session only, enabling both the control endpoint and
 `SAVAGEWIND_VK_CPU_BENCH=1` registers `cpuopts [0-2]` for mode switching and
