@@ -79,6 +79,8 @@ int sb_install_home_art(struct sb_client *client, enum sb_home_art_kind kind,
 int sb_remove_home_backgrounds(struct sb_client *client);
 /* Read the fixed VIDEOOUT_mode registry key; mode is unchanged on failure. */
 int sb_get_video_mode(struct sb_client *client, int *mode);
+/* Sample console sensors (and CPU load attributed to pid); no output on failure. */
+int sb_sensors(struct sb_client *client, uint32_t pid, struct sb_sensors *sample);
 int sb_quit(struct sb_client *client);
 #ifdef __cplusplus
 }

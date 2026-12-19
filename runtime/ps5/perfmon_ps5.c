@@ -1,9 +1,10 @@
 // PS5 performance numbers (runtime/perfmon.h): frame timing for the performance overlay and Dynamic resolution, plus
-// the console's CPU/SoC sensors, clocks and power rails for the overlay's Full mode. Sensor calls run on a background
-// thread only once Full mode asks for them; the presenting thread only updates the frame ring here.
+// the console's CPU/SoC sensors, clocks and power rails for the overlay's Full mode. The title's libkernel imports
+// cannot read the console sensors, so a background thread asks the root storage helper (ps5/storagebroker) once a
+// second; the helper runs with the payload SDK and samples libkernel_web/libkernel_sys there. The presenting thread
+// only updates the frame ring here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE
-#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -11,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "perfmon_ps5.h"
@@ -19,17 +19,7 @@
 #include "../perfmon.h"
 #include "../prof.h"
 #include "../rt.h"
-
-// Sensor entry points exported by the title's libkernel (no public header carries them). Fan duty is only in
-// libkernel_sys, whose imports are null in a title, so it is not called here.
-extern int sceKernelGetCpuTemperature(int *celsius);
-extern int sceKernelGetSocSensorTemperature(int channel, int *celsius);
-extern int sceKernelGetCpuUsage(void *threads, int32_t *size);
-extern int sceKernelGetThreadName(uint32_t id, char *name);
-extern int sceKernelGetSocClock(uint32_t *domains);
-extern int sceKernelGetSocPowerConsumption(void *out);
-extern int sceKernelGetCpuCoreClock(int *mhz);
-extern long sceKernelGetCpuFrequency(void);
+#include "../../ps5/storagebroker/client.h"
 
 // aid: the latest frames and machine sample.
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -133,190 +123,57 @@ bool perfmon_position(float out[3]) {
     return false;
 }
 
-// ---- sensor sampler
-typedef struct {
-    int64_t sec, usec;
-} ProcTime;
-
-typedef struct {
-    uint32_t pid, tid;
-    ProcTime user, system;
-} ProcStats;
-
-typedef struct {
-    int32_t count;
-    ProcStats t[3072];
-} ThreadSample;
-
+// ---- sensor sampler (through the storage helper)
 static _Atomic int g_sensors_on;
 static _Atomic int g_thread_started;
-static ThreadSample g_samples[2] __attribute__((aligned(64)));
-
-static double proc_seconds(const ProcStats *p) {
-    return (double)p->user.sec + (double)p->user.usec / 1e6 + (double)p->system.sec + (double)p->system.usec / 1e6;
-}
-
-static bool take_thread_sample(ThreadSample *s, uint64_t *at_ns) {
-    s->count = (int32_t)(sizeof s->t / sizeof s->t[0]);
-    if (sceKernelGetCpuUsage(s->t, &s->count) != 0 || s->count <= 0 ||
-        s->count > (int32_t)(sizeof s->t / sizeof s->t[0]))
-        return false;
-    *at_ns = plat_now_ns();
-    return true;
-}
-
-static void resolve_idle_lanes(const ThreadSample *s, uint32_t ids[16]) {
-    memset(ids, 0, sizeof(uint32_t) * 16);
-    char name[64];
-    for (int32_t i = 0; i < s->count; i++) {
-        memset(name, 0, sizeof name);
-        if (sceKernelGetThreadName(s->t[i].tid, name) != 0) continue;
-        if (!strcmp(name, "SceIdleCpuRv")) {
-            if (!ids[13]) ids[13] = s->t[i].tid;
-            continue;
-        }
-        int lane = -1;
-        if (sscanf(name, "SceIdleCpu%d", &lane) == 1 && lane >= 0 && lane < 16 && lane != 13 && !ids[lane])
-            ids[lane] = s->t[i].tid;
-    }
-}
-
-static const ProcStats *find_proc(const ThreadSample *s, uint32_t tid) {
-    for (int32_t i = 0; i < s->count; i++)
-        if (s->t[i].tid == tid) return &s->t[i];
-    return NULL;
-}
-
-static void sample_cpu_load(ThreadSample **prev_buf, ThreadSample **cur_buf, uint64_t *prev_ns,
-                            uint32_t idle_ids[16], bool *have_prev) {
-    uint64_t now_ns;
-    if (!take_thread_sample(*cur_buf, &now_ns)) {
-        *have_prev = false;
-        return;
-    }
-    ThreadSample *cur = *cur_buf, *prev = *prev_buf;
-    bool need_ids = !*have_prev;
-    for (int i = 0; i < 16 && !need_ids; i++) need_ids = !idle_ids[i];
-    if (need_ids) {
-        uint32_t cur_ids[16];
-        resolve_idle_lanes(cur, cur_ids);
-        for (int i = 0; i < 16; i++) if (!idle_ids[i]) idle_ids[i] = cur_ids[i];
-    }
-    if (*have_prev) {
-        double dt = (double)(now_ns - *prev_ns) / 1e9;
-        double sum = 0;
-        int n = 0;
-        if (dt > 0.05 && dt < 30.0) {
-            uint32_t pid = (uint32_t)getpid();
-            double game_cpu = 0;
-            for (int32_t i = 0; i < cur->count; i++) {
-                if (cur->t[i].pid != pid) continue;
-                const ProcStats *before = find_proc(prev, cur->t[i].tid);
-                if (!before) continue;
-                double d = proc_seconds(&cur->t[i]) - proc_seconds(before);
-                if (d > 0) game_cpu += d;
-            }
-            for (int lane = 0; lane < 16; lane++) {
-                if (!idle_ids[lane]) continue;
-                const ProcStats *a = find_proc(prev, idle_ids[lane]);
-                const ProcStats *b = find_proc(cur, idle_ids[lane]);
-                if (!a || !b) continue;
-                double load = 100.0 * (1.0 - (proc_seconds(b) - proc_seconds(a)) / dt);
-                if (load < 0) load = 0;
-                if (load > 100) load = 100;
-                sum += load;
-                n++;
-            }
-            if (n > 0) {
-                pthread_mutex_lock(&g_lock);
-                init_locked();
-                g_machine.cpu_total_pct = (float)(sum / n);
-                g_machine.cpu_game_pct = (float)(100.0 * game_cpu / (dt * 16.0));
-                g_extra.cpu_cores = n;
-                pthread_mutex_unlock(&g_lock);
-            }
-        }
-    }
-    *prev_ns = now_ns;
-    *have_prev = true;
-    ThreadSample *tmp = *prev_buf;
-    *prev_buf = *cur_buf;
-    *cur_buf = tmp;
-}
-
-static int clamp_temp(int t) { return t > 0 && t < 150 ? t : -1; }
-
-static void sample_hardware(void) {
-    int cpu_t = -1, soc_t = -1;
-    if (sceKernelGetCpuTemperature(&cpu_t) != 0) cpu_t = -1;
-    if (sceKernelGetSocSensorTemperature(0, &soc_t) != 0) soc_t = -1;
-    cpu_t = clamp_temp(cpu_t);
-    soc_t = clamp_temp(soc_t);
-
-    uint32_t clocks[26];
-    memset(clocks, 0, sizeof clocks);
-    bool have_clocks = sceKernelGetSocClock(clocks) == 0;
-    int gfxclk = have_clocks && clocks[20] > 0 && clocks[20] < 10000 ? (int)clocks[20] : -1;
-
-    int cores[32];
-    memset(cores, 0, sizeof cores);
-    float cpu_mhz = -1;
-    if (sceKernelGetCpuCoreClock(cores) == 0) {
-        int sum = 0, n = 0;
-        for (int i = 0; i < 16; i++)
-            if (cores[i] > 0 && cores[i] < 10000) sum += cores[i], n++;
-        if (n) cpu_mhz = (float)sum / (float)n;
-    }
-    if (cpu_mhz < 0) {
-        long hz = sceKernelGetCpuFrequency();
-        if (hz > 0) cpu_mhz = (float)hz / 1e6f;
-    }
-
-    uint32_t power[32] __attribute__((aligned(64)));
-    memset(power, 0, sizeof power);
-    bool have_power = sceKernelGetSocPowerConsumption(power) == 0;
-    float rails[4] = {-1, -1, -1, -1}, total = -1;
-    if (have_power) {
-        uint64_t sum = 0;
-        for (int r = 0; r < 8; r++) {
-            uint32_t mw = power[r * 3];
-            if (mw < 500000) sum += mw;
-            if (r < 4) rails[r] = mw > 0 && mw < 400000 ? (float)mw / 1000.0f : -1;
-        }
-        if (sum) total = (float)sum / 1000.0f;
-    }
-
-    pthread_mutex_lock(&g_lock);
-    init_locked();
-    if (cpu_t > 0) g_machine.cpu_temp_c = (float)cpu_t;
-    if (soc_t > 0) g_extra.soc_temp_c = (float)soc_t;
-    if (gfxclk > 0) g_machine.gpu_clock_mhz = (float)gfxclk;
-    if (cpu_mhz > 0) g_extra.cpu_clock_mhz = cpu_mhz;
-    if (have_power) {
-        if (rails[0] > 0) g_machine.gpu_power_w = rails[0];
-        g_extra.gpu_core_power_w = rails[0];
-        g_extra.gpu_io_power_w = rails[1];
-        g_extra.cpu_soc_power_w = rails[2];
-        g_extra.cpu_io_power_w = rails[3];
-        if (total > 0) g_extra.total_power_w = total;
-    }
-    pthread_mutex_unlock(&g_lock);
-}
 
 static void *sensor_thread(void *arg) {
     (void)arg;
     prof_thread_name("perfmon");
-    ThreadSample *a = &g_samples[0], *b = &g_samples[1];
-    uint64_t prev_ns = 0;
-    uint32_t idle_ids[16] = {0};
-    bool have_prev = false;
+    struct sb_client broker = { -1, 0 };
+    uint32_t pid = (uint32_t)getpid();
+    bool logged = false;
     while (1) {
         if (!atomic_load_explicit(&g_sensors_on, memory_order_acquire)) {
             usleep(200000);
             continue;
         }
-        sample_cpu_load(&a, &b, &prev_ns, idle_ids, &have_prev);
-        sample_hardware();
+        if (broker.fd < 0) {
+            int rc = sb_connect(&broker);
+            if (rc) {
+                if (!logged) {
+                    LOG("[perf] sensor helper unavailable: error %d\n", -rc);
+                    logged = true;
+                }
+                usleep(500000);
+                continue;
+            }
+            logged = false;
+        }
+        struct sb_sensors sample;
+        int rc = sb_sensors(&broker, pid, &sample);
+        if (rc) {
+            sb_close(&broker);
+            if (!logged) {
+                LOG("[perf] sensor sample failed: error %d\n", -rc);
+                logged = true;
+            }
+            usleep(500000);
+            continue;
+        }
+        pthread_mutex_lock(&g_lock);
+        init_locked();
+        g_machine.cpu_total_pct = sample.cpu_total_pct;
+        g_machine.cpu_game_pct = sample.cpu_game_pct;
+        g_machine.cpu_temp_c = sample.cpu_temp_c;
+        g_machine.gpu_clock_mhz = sample.gpu_clock_mhz;
+        g_machine.gpu_power_w = sample.gpu_power_w;
+        g_extra.soc_temp_c = sample.soc_temp_c;
+        g_extra.fan_pct = sample.fan_pct;
+        g_extra.cpu_clock_mhz = sample.cpu_clock_mhz;
+        g_extra.total_power_w = sample.total_power_w;
+        g_extra.cpu_cores = (int)sample.cpu_cores;
+        pthread_mutex_unlock(&g_lock);
         usleep(1000000);
     }
     return NULL;

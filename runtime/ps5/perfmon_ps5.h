@@ -8,7 +8,7 @@ extern "C" {
 
 typedef struct {
     float soc_temp_c;        // sceKernelGetSocSensorTemperature(0), C
-    float fan_pct;           // unavailable to a title (libkernel_sys-only); stays -1
+    float fan_pct;           // fan duty percentage sampled by the root helper
     float cpu_clock_mhz;     // average active core clock reported by sceKernelGetCpuCoreClock
     float total_power_w;     // sum of the 8 SoC power rails (console-reported rails, not wall power)
     float gpu_core_power_w;

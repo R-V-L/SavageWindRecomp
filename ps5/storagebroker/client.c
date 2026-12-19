@@ -111,7 +111,8 @@ static int request(struct sb_client *c, uint32_t op, const char *path,
         if (!n || n > SB_MAX_PATH) return -EINVAL;
         req.path_length = (uint32_t)n;
     } else if (op != SB_QUIT && op != SB_REPAIR && op != SB_PACKAGE_READ &&
-               op != SB_INSTALL_HOME_ART && op != SB_REMOVE_HOME_BACKGROUNDS && op != SB_GET_VIDEO_MODE)
+               op != SB_INSTALL_HOME_ART && op != SB_REMOVE_HOME_BACKGROUNDS &&
+               op != SB_GET_VIDEO_MODE && op != SB_SENSORS)
         return -EINVAL;
     if ((rc = io_all(c->fd, &req, sizeof(req), 1)) ||
         (req.path_length && (rc = io_all(c->fd, (void *)path, req.path_length, 1))) ||
@@ -120,12 +121,12 @@ static int request(struct sb_client *c, uint32_t op, const char *path,
         (rc = io_all(c->fd, &reply, sizeof(reply), 0))) goto fail;
     if (reply.magic != SB_MAGIC || reply.reserved || reply.version != c->server_version ||
         (reply.result > 0 && op != SB_READ && op != SB_PACKAGE_READ && op != SB_WRITE &&
-         op != SB_APPEND && op != SB_LIST) ||
-        ((op == SB_READ || op == SB_PACKAGE_READ || op == SB_WRITE || op == SB_APPEND || op == SB_LIST) &&
-         reply.result > (int32_t)length)) {
+         op != SB_APPEND && op != SB_LIST && op != SB_SENSORS) ||
+        ((op == SB_READ || op == SB_PACKAGE_READ || op == SB_WRITE || op == SB_APPEND ||
+          op == SB_LIST || op == SB_SENSORS) && reply.result > (int32_t)length)) {
         rc = -EPROTO; goto fail;
     }
-    if ((op == SB_READ || op == SB_PACKAGE_READ || op == SB_LIST) && reply.result > 0 &&
+    if ((op == SB_READ || op == SB_PACKAGE_READ || op == SB_LIST || op == SB_SENSORS) && reply.result > 0 &&
         (rc = io_all(c->fd, data, (size_t)reply.result, 0))) goto fail;
     if (op == SB_REPAIR && (rc = io_all(c->fd, data, sizeof(struct sb_repair_stats), 0)))
         goto fail;
@@ -191,5 +192,11 @@ int sb_get_video_mode(struct sb_client *c, int *mode)
     rc = request(c, SB_GET_VIDEO_MODE, NULL, NULL, 0, 0, &value);
     if (!rc) *mode = (int32_t)(uint32_t)value;
     return rc;
+}
+int sb_sensors(struct sb_client *c, uint32_t pid, struct sb_sensors *sample)
+{
+    if (!c || !sample) return -EINVAL;
+    if (c->server_version < 11) return -EPROTONOSUPPORT;
+    return request(c, SB_SENSORS, NULL, sample, (uint32_t)sizeof(*sample), pid, NULL);
 }
 int sb_quit(struct sb_client *c) { return request(c, SB_QUIT, NULL, NULL, 0, 0, NULL); }

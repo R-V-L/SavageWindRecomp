@@ -19,8 +19,10 @@
  * INSTALL_HOME_ART has no path, uses offset as enum sb_home_art_kind, and
  * carries length bytes. REMOVE_HOME_BACKGROUNDS has no path or payload.
  * GET_VIDEO_MODE has no path or payload and returns the signed 32-bit mode
- * in the low 32 bits of value; failures return negative errno.
- * Version 5 through 8 clients retain their operations.
+ * in the low 32 bits of value; failures return negative errno. SENSORS has no
+ * path or request payload; offset carries the caller PID, the reply is
+ * sizeof(struct sb_sensors) bytes, and then that struct follows the reply.
+ * Version 5 through 10 clients retain their operations.
  */
 #ifndef SAVAGE_STORAGE_PROTOCOL_H
 #define SAVAGE_STORAGE_PROTOCOL_H
@@ -30,7 +32,7 @@
 #define SB_PORT 9142
 #endif
 #define SB_MAGIC UINT32_C(0x31574253) /* SBW1 */
-#define SB_VERSION 10u /* refresh replaced data roots before serving connections */
+#define SB_VERSION 11u /* refresh replaced data roots before serving connections */
 #define SB_TOKEN_BYTES 32u
 #ifndef SB_ROOT
 #define SB_ROOT "/data/savagewind"
@@ -45,7 +47,7 @@ enum sb_operation {
     SB_CREATE = 1, SB_WRITE, SB_READ, SB_STAT, SB_REPLACE, SB_UNLINK,
     SB_MKDIR, SB_QUIT, SB_APPEND, SB_TRUNCATE, SB_FSYNC, SB_RENAME,
     SB_RMDIR, SB_LIST, SB_REPAIR, SB_CREATE_EXCLUSIVE, SB_PACKAGE_OPEN, SB_PACKAGE_READ,
-    SB_INSTALL_HOME_ART, SB_REMOVE_HOME_BACKGROUNDS, SB_GET_VIDEO_MODE
+    SB_INSTALL_HOME_ART, SB_REMOVE_HOME_BACKGROUNDS, SB_GET_VIDEO_MODE, SB_SENSORS
 };
 enum sb_home_art_kind { SB_HOME_ART_ICON0 = 1, SB_HOME_ART_PIC0, SB_HOME_ART_PIC1 };
 #define SB_HOME_ART_DDS_SIZE 8294548u
@@ -60,6 +62,21 @@ struct sb_repair_stats {
     uint32_t changed;
     uint32_t skipped;
     uint32_t failed;
+};
+/* Console sensors sampled by the root broker (the title links libkernel, whose
+ * export wrappers do not provide these readings). Negative values are unavailable. */
+struct sb_sensors {
+    float cpu_total_pct;
+    float cpu_game_pct;
+    float cpu_temp_c;
+    float cpu_clock_mhz;
+    float gpu_clock_mhz;
+    float gpu_power_w;
+    float soc_temp_c;
+    float fan_pct;
+    float total_power_w;
+    uint32_t cpu_cores;
+    uint32_t reserved;
 };
 struct sb_hello {
     uint32_t magic;
@@ -86,11 +103,13 @@ static_assert(sizeof(struct sb_request) == 24, "request wire size");
 static_assert(sizeof(struct sb_reply) == 24, "reply wire size");
 static_assert(sizeof(struct sb_list_entry) == 8, "list entry wire size");
 static_assert(sizeof(struct sb_repair_stats) == 16, "repair stats wire size");
+static_assert(sizeof(struct sb_sensors) == 44, "sensors wire size");
 #else
 _Static_assert(sizeof(struct sb_hello) == 40, "hello wire size");
 _Static_assert(sizeof(struct sb_request) == 24, "request wire size");
 _Static_assert(sizeof(struct sb_reply) == 24, "reply wire size");
 _Static_assert(sizeof(struct sb_list_entry) == 8, "list entry wire size");
 _Static_assert(sizeof(struct sb_repair_stats) == 16, "repair stats wire size");
+_Static_assert(sizeof(struct sb_sensors) == 44, "sensors wire size");
 #endif
 #endif

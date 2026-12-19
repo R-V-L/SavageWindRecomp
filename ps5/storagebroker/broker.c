@@ -16,6 +16,7 @@
 #include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __PROSPERO__
 #include <ps5/klog.h>
@@ -75,6 +77,218 @@ static int read_video_mode(int *mode)
     return 0;
 #endif
 }
+
+#ifdef __PROSPERO__
+/* Sensor APIs work from the root payload, not from the title's libkernel imports. */
+extern int sceKernelGetCpuTemperature(int *celsius);
+extern int sceKernelGetSocSensorTemperature(int channel, int *celsius);
+extern int sceKernelGetSocClock(uint32_t *domains);
+extern int sceKernelGetCpuCoreClock(int *mhz);
+extern long sceKernelGetCpuFrequency(void);
+extern int sceKernelGetSocPowerConsumption(void *out);
+extern int sceKernelGetCpuUsage(void *threads, int32_t *size);
+extern int sceKernelGetThreadName(uint32_t id, char *name);
+extern int sceKernelGetCurrentFanDuty(uint16_t *duty, uint64_t *chassis);
+
+struct sb_proc_time {
+    int64_t sec, usec;
+};
+struct sb_proc_stats {
+    uint32_t pid, tid;
+    struct sb_proc_time user, system;
+};
+struct sb_thread_sample {
+    int32_t count;
+    uint32_t reserved;
+    struct sb_proc_stats t[3072];
+};
+
+static pthread_mutex_t sensor_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct sb_thread_sample *sensor_prev, *sensor_cur;
+static uint64_t sensor_prev_ns;
+static uint32_t sensor_idle_ids[16];
+static bool sensor_have_prev;
+
+static uint64_t sensor_now_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static double proc_seconds(const struct sb_proc_stats *p)
+{
+    return (double)p->user.sec + (double)p->user.usec / 1e6 +
+           (double)p->system.sec + (double)p->system.usec / 1e6;
+}
+
+static const struct sb_proc_stats *find_proc(const struct sb_thread_sample *s, uint32_t tid)
+{
+    for (int32_t i = 0; i < s->count; i++)
+        if (s->t[i].tid == tid) return &s->t[i];
+    return NULL;
+}
+
+static int take_thread_sample(struct sb_thread_sample *s, uint64_t *when)
+{
+    memset(s, 0, sizeof(*s));
+    s->count = (int32_t)(sizeof(s->t) / sizeof(s->t[0]));
+    if (sceKernelGetCpuUsage(s->t, &s->count) != 0 || s->count <= 0 ||
+        s->count > (int32_t)(sizeof(s->t) / sizeof(s->t[0])))
+        return -1;
+    *when = sensor_now_ns();
+    return *when ? 0 : -1;
+}
+
+static void resolve_idle_lanes(const struct sb_thread_sample *s)
+{
+    char name[64];
+    for (int32_t i = 0; i < s->count; i++) {
+        memset(name, 0, sizeof(name));
+        if (sceKernelGetThreadName(s->t[i].tid, name) != 0) continue;
+        if (!strcmp(name, "SceIdleCpuRv")) {
+            if (!sensor_idle_ids[13]) sensor_idle_ids[13] = s->t[i].tid;
+            continue;
+        }
+        int lane = -1;
+        if (sscanf(name, "SceIdleCpu%d", &lane) == 1 && lane >= 0 && lane < 16 &&
+            lane != 13 && !sensor_idle_ids[lane])
+            sensor_idle_ids[lane] = s->t[i].tid;
+    }
+}
+
+static float temp_value(int t)
+{
+    return t > 0 && t < 150 ? (float)t : -1.0f;
+}
+
+static int sample_sensors(uint32_t target_pid, struct sb_sensors *out)
+{
+    if (!out) return -EINVAL;
+    memset(out, 0, sizeof(*out));
+    out->cpu_total_pct = out->cpu_game_pct = out->cpu_temp_c = -1;
+    out->cpu_clock_mhz = out->gpu_clock_mhz = out->gpu_power_w = -1;
+    out->soc_temp_c = out->fan_pct = out->total_power_w = -1;
+
+    int cpu_t = -1, soc_t = -1;
+    if (sceKernelGetCpuTemperature(&cpu_t) != 0) cpu_t = -1;
+    if (sceKernelGetSocSensorTemperature(0, &soc_t) != 0) soc_t = -1;
+    out->cpu_temp_c = temp_value(cpu_t);
+    out->soc_temp_c = temp_value(soc_t);
+
+    uint16_t duty = 0;
+    uint64_t chassis = 0;
+    if (sceKernelGetCurrentFanDuty(&duty, &chassis) == 0 && duty <= 1024)
+        out->fan_pct = (float)duty * 100.0f / 1024.0f;
+
+    uint32_t clocks[26];
+    memset(clocks, 0, sizeof(clocks));
+    if (sceKernelGetSocClock(clocks) == 0 && clocks[20] > 0 && clocks[20] < 10000)
+        out->gpu_clock_mhz = (float)clocks[20];
+
+    int cores[32];
+    memset(cores, 0, sizeof(cores));
+    float cpu_mhz = -1.0f;
+    if (sceKernelGetCpuCoreClock(cores) == 0) {
+        int sum = 0, n = 0;
+        for (int i = 0; i < 16; i++)
+            if (cores[i] > 0 && cores[i] < 10000) sum += cores[i], n++;
+        if (n) cpu_mhz = (float)sum / (float)n;
+    }
+    if (cpu_mhz < 0) {
+        long hz = sceKernelGetCpuFrequency();
+        if (hz > 0) cpu_mhz = (float)hz / 1e6f;
+    }
+    if (cpu_mhz > 0) out->cpu_clock_mhz = cpu_mhz;
+
+    uint32_t power[32] __attribute__((aligned(64)));
+    memset(power, 0, sizeof(power));
+    if (sceKernelGetSocPowerConsumption(power) == 0) {
+        uint64_t sum = 0;
+        float rails[4] = {-1, -1, -1, -1};
+        for (int r = 0; r < 8; r++) {
+            uint32_t mw = power[r * 3];
+            if (mw < 500000) sum += mw;
+            if (r < 4 && mw > 0 && mw < 400000) rails[r] = (float)mw / 1000.0f;
+        }
+        if (rails[0] > 0) out->gpu_power_w = rails[0];
+        if (sum) out->total_power_w = (float)sum / 1000.0f;
+    }
+
+    pthread_mutex_lock(&sensor_lock);
+    if (!sensor_prev) {
+        sensor_prev = calloc(1, sizeof(*sensor_prev));
+        sensor_cur = calloc(1, sizeof(*sensor_cur));
+        if (!sensor_prev || !sensor_cur) {
+            free(sensor_prev);
+            free(sensor_cur);
+            sensor_prev = sensor_cur = NULL;
+            pthread_mutex_unlock(&sensor_lock);
+            return -ENOMEM;
+        }
+    }
+    uint64_t now = 0;
+    if (take_thread_sample(sensor_cur, &now) == 0) {
+        bool need_ids = false;
+        for (int i = 0; i < 16; i++) if (!sensor_idle_ids[i]) need_ids = true;
+        if (need_ids) resolve_idle_lanes(sensor_cur);
+        if (sensor_have_prev) {
+            double dt = (double)(now - sensor_prev_ns) / 1e9;
+            if (dt > 0.05 && dt < 30.0) {
+                double sum = 0;
+                int n = 0;
+                for (int lane = 0; lane < 16; lane++) {
+                    if (!sensor_idle_ids[lane]) continue;
+                    const struct sb_proc_stats *a = find_proc(sensor_prev, sensor_idle_ids[lane]);
+                    const struct sb_proc_stats *b = find_proc(sensor_cur, sensor_idle_ids[lane]);
+                    if (!a || !b) continue;
+                    double idle = proc_seconds(b) - proc_seconds(a);
+                    if (idle < 0) idle = 0;
+                    double load = 100.0 * (1.0 - idle / dt);
+                    if (load < 0) load = 0;
+                    if (load > 100) load = 100;
+                    sum += load;
+                    n++;
+                }
+                if (n > 0) {
+                    out->cpu_total_pct = (float)(sum / n);
+                    out->cpu_cores = (uint32_t)n;
+                }
+                if (target_pid) {
+                    double game = 0;
+                    for (int32_t i = 0; i < sensor_cur->count; i++) {
+                        if (sensor_cur->t[i].pid != target_pid) continue;
+                        const struct sb_proc_stats *before = find_proc(sensor_prev, sensor_cur->t[i].tid);
+                        if (!before) continue;
+                        double d = proc_seconds(&sensor_cur->t[i]) - proc_seconds(before);
+                        if (d > 0) game += d;
+                    }
+                    double pct = 100.0 * game / (dt * 16.0);
+                    if (pct < 0) pct = 0;
+                    if (pct > 100) pct = 100;
+                    out->cpu_game_pct = (float)pct;
+                }
+            }
+        }
+        struct sb_thread_sample *tmp = sensor_prev;
+        sensor_prev = sensor_cur;
+        sensor_cur = tmp;
+        sensor_prev_ns = now;
+        sensor_have_prev = true;
+    } else {
+        sensor_have_prev = false;
+    }
+    pthread_mutex_unlock(&sensor_lock);
+    return 0;
+}
+#else
+static int sample_sensors(uint32_t target_pid, struct sb_sensors *out)
+{
+    (void)target_pid;
+    (void)out;
+    return -ENOSYS;
+}
+#endif
 
 static int io_all(int fd, void *buffer, size_t length, int writing)
 {
@@ -557,11 +771,13 @@ static int do_request(struct sb_request *r, char *path, unsigned char *data, uin
 }
 static int valid_request(const struct sb_request *r)
 {
-    if (r->magic != SB_MAGIC || r->operation < SB_CREATE || r->operation > SB_GET_VIDEO_MODE ||
+    if (r->magic != SB_MAGIC || r->operation < SB_CREATE || r->operation > SB_SENSORS ||
         r->path_length > SB_MAX_PATH || r->length > SB_MAX_TRANSFER) return 0;
     if (r->operation == SB_QUIT || r->operation == SB_REPAIR || r->operation == SB_REMOVE_HOME_BACKGROUNDS ||
         r->operation == SB_GET_VIDEO_MODE)
         return !r->path_length && !r->length && !r->offset;
+    if (r->operation == SB_SENSORS)
+        return !r->path_length && !r->length && r->offset <= UINT32_MAX;
     if (r->operation == SB_INSTALL_HOME_ART) return !r->path_length;
     if (r->operation == SB_PACKAGE_READ)
         return !r->path_length && r->offset <= INT64_MAX &&
@@ -603,6 +819,7 @@ static void *serve(void *arg)
         if (hello.version == 5 && r.operation == SB_INSTALL_HOME_ART) break;
         if (hello.version < 8 && r.operation == SB_REMOVE_HOME_BACKGROUNDS) break;
         if (hello.version < 9 && r.operation == SB_GET_VIDEO_MODE) break;
+        if (hello.version < 11 && r.operation == SB_SENSORS) break;
         if (r.operation == SB_QUIT) {
             rc = hello.version >= SB_VERSION ? 0 : -EPERM;  // (an older client can't stop a newer broker)
             if (reply_to(client, rc, 0)) break;
@@ -622,6 +839,13 @@ static void *serve(void *arg)
             rc = read_video_mode(&mode);
             if (!rc) value = (uint32_t)mode;
             if (reply_to(client, rc, value)) break;
+            continue;
+        }
+        if (r.operation == SB_SENSORS) {
+            struct sb_sensors sample;
+            rc = sample_sensors((uint32_t)r.offset, &sample);
+            if (reply_to(client, rc ? rc : (int)sizeof(sample), 0) ||
+                (!rc && io_all(client, &sample, sizeof(sample), 1))) break;
             continue;
         }
         if (r.path_length && io_all(client, path, r.path_length, 0)) break;
