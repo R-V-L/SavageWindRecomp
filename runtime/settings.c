@@ -80,6 +80,7 @@ Settings g_settings = {
     .startup_splash = true,
     .package_read_coalesce = true,
     .package_read_broker = true,
+    .package_read_cache = true,
     .fast_start = true,
     .fast_exefs = true,
     .hd_ui = true,
@@ -914,6 +915,7 @@ void settings_load(void) {
         else if (!strcmp(key, "log_sync")) g_settings.log_sync = atoi(val) != 0;
         else if (!strcmp(key, "package_read_coalesce")) g_settings.package_read_coalesce = atoi(val) != 0;
         else if (!strcmp(key, "package_read_broker")) g_settings.package_read_broker = atoi(val) != 0;
+        else if (!strcmp(key, "package_read_cache")) g_settings.package_read_cache = atoi(val) != 0;
         else if (!strcmp(key, "fast_start")) g_settings.fast_start = atoi(val) != 0;
         else if (!strcmp(key, "fast_exefs")) g_settings.fast_exefs = atoi(val) != 0;
 #ifdef __PROSPERO__
@@ -1101,6 +1103,7 @@ static void settings_write(FILE *f) {
     if (g_settings.fg_split_submits) fprintf(f, "fg_split_submits = 1\n");
     if (!g_settings.package_read_coalesce) fprintf(f, "package_read_coalesce = 0\n");  // (A/B only: written while off)
     if (!g_settings.package_read_broker) fprintf(f, "package_read_broker = 0\n");
+    if (!g_settings.package_read_cache) fprintf(f, "package_read_cache = 0\n");
     if (!g_settings.fast_start) fprintf(f, "fast_start = 0\n");  // (A/B only: written while off)
     if (!g_settings.fast_exefs) fprintf(f, "fast_exefs = 0\n");
 #ifdef __PROSPERO__

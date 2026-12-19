@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <cstring>
 static std::atomic<bool> use_fast_exefs{false};
 static void (*startup_mark_callback)(const char *);
 extern "C" void savagewind_package_set_fast_exefs(int enabled) {
@@ -20,6 +21,10 @@ extern "C" void savagewind_nca_startup_mark(const char *step) {
 static std::atomic<bool> use_package_coalesce{false};
 extern "C" void savagewind_package_set_coalesce(int enabled) {
     use_package_coalesce.store(enabled != 0, std::memory_order_relaxed);
+}
+static std::atomic<bool> use_package_cache{false};
+extern "C" void savagewind_package_set_cache(int enabled) {
+    use_package_cache.store(enabled != 0, std::memory_order_relaxed);
 }
 
 static void (*diagnostic_callback)(const char *);
@@ -39,6 +44,15 @@ static std::mutex nstool_process_mutex;
 // once at open) and add two package file descriptors plus small per-reader objects. At most kMaxReaders exist; more
 // concurrent reads wait for a free one.
 static constexpr size_t kMaxReaders = 4;
+// Recently verified package data, keyed by the 16 KiB alignment the IVFC blocks and coalesced reads use. The
+// game reads small chunks sequentially; without this each aligned block is read, decrypted and hashed again for
+// the next chunk in it. Only bytes returned by the verified reader are stored, so validation is unchanged.
+static constexpr uint64_t kCacheBlock = 16384, kMaxCacheSpan = 4 * kCacheBlock;
+static constexpr size_t kCacheSlots = 32;
+struct PackageCacheBlock {
+    uint64_t index = UINT64_MAX;
+    uint8_t data[kCacheBlock];
+};
 
 struct PackageStream {
     PackageCore importer;
@@ -55,7 +69,36 @@ struct PackageStream {
     std::atomic<uint64_t> io_ns{0}, aes_ns{0}, sha_ns{0}, patch_ns{0}, total_ns{0};
     std::atomic<uint64_t> file_reads{0}, file_bytes{0};
     std::atomic<uint64_t> broker_reads{0}, broker_bytes{0}, broker_ns{0};
+    std::atomic<uint64_t> cache_lookups{0}, cache_hits{0}, cache_fills{0};
+    std::mutex cache_lock;
+    PackageCacheBlock cache[kCacheSlots];
     PackageStream() : importer(".") { importer.st.session = "package-runtime"; }
+
+    void cache_store(uint64_t start, uint64_t span, const uint8_t *src) {
+        std::lock_guard<std::mutex> lock(cache_lock);
+        for (uint64_t b = start; b < start + span; b += kCacheBlock) {
+            PackageCacheBlock &slot = cache[(b / kCacheBlock) & (kCacheSlots - 1)];
+            slot.index = b;
+            std::memcpy(slot.data, src + (b - start), kCacheBlock);
+        }
+        cache_fills.fetch_add(span / kCacheBlock, std::memory_order_relaxed);
+    }
+    bool cache_read(uint64_t start, uint64_t span, uint64_t offset, uint64_t count, void *dst) {
+        std::lock_guard<std::mutex> lock(cache_lock);
+        for (uint64_t b = start; b < start + span; b += kCacheBlock)
+            if (cache[(b / kCacheBlock) & (kCacheSlots - 1)].index != b) return false;
+        uint8_t *out = static_cast<uint8_t *>(dst);
+        uint64_t done = 0;
+        while (done < count) {
+            uint64_t pos = offset + done, b = pos & ~(kCacheBlock - 1);
+            const PackageCacheBlock &slot = cache[(b / kCacheBlock) & (kCacheSlots - 1)];
+            uint64_t in = pos - b, take = std::min<uint64_t>(count - done, kCacheBlock - in);
+            std::memcpy(out + done, slot.data + in, size_t(take));
+            done += take;
+        }
+        cache_hits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
 
     Stream make_reader() {
         Stream file, base;
@@ -231,9 +274,9 @@ extern "C" ssize_t savagewind_package_pread(void *handle, void *dst, size_t size
             .fetch_add(1, std::memory_order_relaxed);
         uint64_t reads = package->read_count.fetch_add(1, std::memory_order_relaxed) + 1;
         if ((reads & 1023) == 0) {
-            char detail[512];
+            char detail[768];
             std::snprintf(detail, sizeof detail,
-                          "reads=%llu bytes=%llu sequential=%llu pool_waits=%llu sizes_lt64k=%llu lt512k=%llu ge512k=%llu io_ns=%llu aes_stream_ns=%llu sha_ns=%llu patch_ns=%llu total_ns=%llu file_reads=%llu file_bytes=%llu broker_reads=%llu broker_bytes=%llu broker_ns=%llu",
+                          "reads=%llu bytes=%llu sequential=%llu pool_waits=%llu sizes_lt64k=%llu lt512k=%llu ge512k=%llu io_ns=%llu aes_stream_ns=%llu sha_ns=%llu patch_ns=%llu total_ns=%llu file_reads=%llu file_bytes=%llu broker_reads=%llu broker_bytes=%llu broker_ns=%llu cache_lookups=%llu cache_hits=%llu cache_fills=%llu",
                           (unsigned long long)reads, (unsigned long long)package->read_bytes.load(),
                           (unsigned long long)package->sequential.load(), (unsigned long long)package->pool_waits.load(),
                           (unsigned long long)package->small.load(), (unsigned long long)package->medium.load(),
@@ -242,7 +285,10 @@ extern "C" ssize_t savagewind_package_pread(void *handle, void *dst, size_t size
                           (unsigned long long)package->patch_ns.load(), (unsigned long long)package->total_ns.load(),
                           (unsigned long long)package->file_reads.load(), (unsigned long long)package->file_bytes.load(),
                           (unsigned long long)package->broker_reads.load(), (unsigned long long)package->broker_bytes.load(),
-                          (unsigned long long)package->broker_ns.load());
+                          (unsigned long long)package->broker_ns.load(),
+                          (unsigned long long)package->cache_lookups.load(),
+                          (unsigned long long)package->cache_hits.load(),
+                          (unsigned long long)package->cache_fills.load());
             diagnostic("package-runtime", "read-profile", 0, "info", detail);
         }
         lease.reader = package->acquire();
@@ -268,22 +314,37 @@ extern "C" ssize_t savagewind_package_pread(void *handle, void *dst, size_t size
                 package->broker_ns.fetch_add(p.broker_ns, std::memory_order_relaxed);
             }
         } profile(package);
-        if (use_package_coalesce.load(std::memory_order_relaxed) && offset < package->size && size) {
-            constexpr uint64_t block = 16384, limit = 8 * 1024 * 1024;
+        const bool coalesce = use_package_coalesce.load(std::memory_order_relaxed);
+        const bool cache_enabled = use_package_cache.load(std::memory_order_relaxed);
+        if ((coalesce || cache_enabled) && offset < package->size && size) {
+            constexpr uint64_t limit = 8 * 1024 * 1024;
             const uint64_t count = std::min<uint64_t>(size, package->size - offset);
-            const uint64_t start = offset & ~(block - 1);
-            const uint64_t end = std::min<uint64_t>(package->size, (offset + count + block - 1) & ~(block - 1));
+            const uint64_t start = offset & ~(kCacheBlock - 1);
+            const uint64_t end = std::min<uint64_t>(package->size, (offset + count + kCacheBlock - 1) & ~(kCacheBlock - 1));
             const uint64_t span = end - start;
-            if ((start != offset || end != offset + count) && span <= limit) {
+            const bool cacheable = cache_enabled && span && span <= kMaxCacheSpan && span % kCacheBlock == 0 &&
+                                   start + span <= package->size;
+            if (cacheable) {
+                package->cache_lookups.fetch_add(1, std::memory_order_relaxed);
+                if (package->cache_read(start, span, offset, count, dst)) return ssize_t(count);
+            }
+            if (coalesce && (start != offset || end != offset + count) && span <= limit) {
                 static thread_local std::vector<byte_t> buffer;
                 buffer.resize(size_t(span));
                 lease.reader->seek(int64_t(start), tc::io::SeekOrigin::Begin);
                 size_t got = lease.reader->read(buffer.data(), size_t(span));
+                if (cacheable && got == span) package->cache_store(start, span, buffer.data());
                 size_t skip = size_t(offset - start);
                 size_t available = got > skip ? got - skip : 0;
                 size_t copied = std::min<size_t>(size_t(count), available);
                 if (copied) std::memcpy(dst, buffer.data() + skip, copied);
                 return ssize_t(copied);
+            }
+            if (cacheable && start == offset && count == span) {
+                lease.reader->seek(int64_t(offset), tc::io::SeekOrigin::Begin);
+                size_t got = lease.reader->read(static_cast<byte_t *>(dst), size);
+                if (got == span) package->cache_store(start, span, static_cast<const uint8_t *>(dst));
+                return ssize_t(got);
             }
         }
         lease.reader->seek(int64_t(offset), tc::io::SeekOrigin::Begin);

@@ -17,6 +17,7 @@
 
 using Clock = std::chrono::steady_clock;
 extern "C" void savagewind_package_set_coalesce(int);
+extern "C" void savagewind_package_set_cache(int);
 extern "C" void *savagewind_package_open(const char *, const char *const *, size_t, unsigned, char *, size_t);
 extern "C" void savagewind_package_close(void *);
 extern "C" int savagewind_package_open_addons(void *);
@@ -28,14 +29,22 @@ static void test_coalesced_reads(RomfsImage *image) {
         for (size_t count : {size_t(1), size_t(16384), size_t(65537), size_t(524288)}) {
             std::vector<unsigned char> direct(count), merged(count);
             savagewind_package_set_coalesce(0);
+            savagewind_package_set_cache(0);
             ssize_t expected = romfs_image_pread(image, direct.data(), count, offset);
             savagewind_package_set_coalesce(1);
             ssize_t actual = romfs_image_pread(image, merged.data(), count, offset);
             if (actual != expected || (actual > 0 && std::memcmp(direct.data(), merged.data(), size_t(actual))))
                 throw std::runtime_error("coalesced package read differs");
+            std::fill(merged.begin(), merged.end(), 0);
+            savagewind_package_set_cache(1);
+            actual = romfs_image_pread(image, merged.data(), count, offset);
+            if (actual != expected || (actual > 0 && std::memcmp(direct.data(), merged.data(), size_t(actual))))
+                throw std::runtime_error("cached package read differs");
+            savagewind_package_set_cache(0);
         }
     }
     savagewind_package_set_coalesce(0);
+    savagewind_package_set_cache(0);
 }
 extern "C" int savage_sha256_ni(unsigned char *, const unsigned char *, size_t);
 static void test_sha256_ni() {

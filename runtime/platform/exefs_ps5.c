@@ -38,6 +38,7 @@ static struct {
 
 extern void savagewind_package_set_coalesce(int);
 extern void savagewind_package_set_broker(int);
+extern void savagewind_package_set_cache(int);
 extern int savagewind_package_open_addons(void *);
 
 static void *open_startup_romfs(void *unused) {
@@ -83,6 +84,7 @@ RomfsImage *ps5_startup_romfs_take(char *why, size_t why_size) {
     if (!ps5_startup_romfs_wait(why, why_size) || !startup_romfs.package) return NULL;
     savagewind_package_set_coalesce(g_settings.package_read_coalesce);
     savagewind_package_set_broker(g_settings.package_read_broker);
+    savagewind_package_set_cache(g_settings.package_read_cache);
     void *package = startup_romfs.package;
     startup_romfs.package = NULL;
     return romfs_image_adopt_package(package, why, why_size);
