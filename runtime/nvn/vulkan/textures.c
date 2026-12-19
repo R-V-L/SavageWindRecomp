@@ -2121,7 +2121,8 @@ static void upload_levels_now(NvnTexture *t, TexBackend *b, uint32_t level_mask)
         button_mask = glyphs_layout_match(t->format, l.w, l.h, pixels, l.w);
     }
     if (g_settings.hd_ui && hd_ui_available() && !b->gpu_owned && t->target==1 && layers==1 && !linear &&
-        (b->scalable || t->samples>1 || !(level_mask&1) || b->hd_ui_blocked)) {
+        (b->scalable || t->samples>1 || !(level_mask&1) || b->hd_ui_blocked) &&
+        hd_ui_diag_candidate(t->width, t->height)) {  // (diagnostics only: do not hash every ineligible upload)
         LevelLayout l=tegra_level(&t->layout,0);
         size_t bytes=(size_t)l.wb*l.hb*fi->bpb;
         uint8_t *pixels=malloc(bytes);
@@ -2196,6 +2197,7 @@ static void upload_levels_now(NvnTexture *t, TexBackend *b, uint32_t level_mask)
             int wait = 0;
             if (!glyphs_sharp_text(addr, t->pool->storage, t->pool->storage + t->pool->size,
                                    t->format, l.w, l.h, lin, scale, !b->font_logged, &high[layer], &wait)) {
+                b->font_logged = true;  // (log the first miss only, not every upload)
                 all = false;
                 break;
             }
@@ -2338,9 +2340,9 @@ static void upload_levels_now(NvnTexture *t, TexBackend *b, uint32_t level_mask)
                 bool text = glyphs_sharp_text(t->addr, t->pool->storage, t->pool->storage + t->pool->size,
                                               t->format, l.w, l.h, lin, g_settings.sharp_text ? gs : 1,
                                               !b->font_logged, &high, &pending);
+                b->font_logged = true;  // (log the first miss only, not every upload)
                 if (text) {
                     if (t->target != 4) b->font_pending = pending;
-                    b->font_logged = true;
                     if (high && glyph_image(t, b, gs)) {
                         b->glyph_gen = glyphs_generation();
                         b->glyph_output_scale = gs;
@@ -2547,12 +2549,21 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     if (!for_render && !b->gpu_owned && vk_trace_tex(t))  // (CPU-owned: guest memory is uploaded when it changed)
         vk_trace_event(t, 1, NULL, 0, "use: CPU-owned, uploaded %d dynamic %d", b->uploaded, b->dynamic);
     if (b->pending_rgba) upload_pending(b);
-    int glyph_scale = glyph_output_scale();
-    if ((t->target != 1 && t->target != 4) || t->levels > 1 || t->samples > 1) glyph_scale = 1;
-    if ((b->glyph_gen && (b->glyph_gen != glyphs_generation() || b->glyph_output_scale != glyph_scale)) ||
-        glyphs_text_ready(b->font_pending))
+    // Only button glyph images have glyph_gen / glyph_output_scale: skip the binding settings hash and display-size
+    // lookup for every other texture's bind (the glyph sheet was re-uploaded every frame when output_scale was 0).
+    uint32_t glyph_gen = b->glyph_gen ? glyphs_generation() : 0;
+    bool glyph_scale_changed = false;
+    if (b->glyph_gen && b->glyph_output_scale) {
+        int glyph_scale = ((t->target != 1 && t->target != 4) || t->levels > 1 || t->samples > 1)
+                              ? 1 : glyph_output_scale();
+        glyph_scale_changed = b->glyph_output_scale != glyph_scale;
+    }
+    if ((b->glyph_gen && (b->glyph_gen != glyph_gen || glyph_scale_changed)) ||
+        glyphs_text_ready(b->font_pending)) {
         upload_levels(t, b, 1);
-    if (b->glyph_gen && b->glyph_gen != glyphs_generation()) upload_levels(t, b, 1);  // (button icons: other device)
+        glyph_gen = b->glyph_gen ? glyphs_generation() : 0;
+    }
+    if (b->glyph_gen && b->glyph_gen != glyph_gen) upload_levels(t, b, 1);  // (button icons: other device)
     if (b->text_wait && b->text_wait != text_redraw_generation()) {  // (a font sheet: outlines made since, text_redraw.c)
         b->text_wait = 0;
         upload_levels(t, b, ~0u);
