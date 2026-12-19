@@ -391,18 +391,14 @@ static void pick_device(void) {
     LOG("[vk] using %s\n", g_vk.props.deviceName);
     // Colour images with a list of their view formats (textures.c create_image), on integrated GPUs by default: there
     // the memory traffic it saves pays (Radeon 660M; LAS Recomp 03ee802f measured an Intel UHD 770 faster and an
-    // RTX 3080 Ti slightly slower). Disabled on Linux AMD and PS5 RADV: view-format lists produced ground speckles.
-    // PS5 .39 A/B: lists off removed rainbow foliage corruption; the lists-on keyboard probe brought it back.
-    // SAVAGEWIND_VK_LEAN_USAGE=0 / =1 overrides.
+    // RTX 3080 Ti slightly slower). Disabled on Linux AMD and PS5 RADV: view-format lists produced ground speckles;
+    // PS5 .39 A/B: lists off removed rainbow foliage corruption; the lists-on keyboard probe brought it back. A 4K PS5
+    // benchmark A/B measured -0.46 ms GPU frame time and only about 1 W of rails power, so PS5 keeps them off by
+    // default; SAVAGEWIND_VK_LEAN_USAGE=1 or vk_lean_usage = 1 in savagewind.ini opts in.
     const char *lean = getenv("SAVAGEWIND_VK_LEAN_USAGE");
     bool lean_default = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 #if defined(__linux__) || defined(__PROSPERO__)
     if (g_vk.props.vendorID == 0x1002) lean_default = false;
-#endif
-#ifdef __PROSPERO__
-    // PS5: view-format lists keep DCC on colour targets (measured -0.7 ms GPU and about -6 W in game); A/B with
-    // vk_lean_usage = 0 in savagewind.ini.
-    lean_default = true;
 #endif
 #ifdef _WIN32
     // Intel's last Windows drivers for its older integrated GPUs (API 1.3.215: UHD 620, UHD 10th gen) read 0x298 in
