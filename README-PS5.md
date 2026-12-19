@@ -69,14 +69,10 @@ Your imports, saves, settings, generated game code, UI and caches live under `/d
 
 ## Developer control
 
-The developer control socket is off by default. To enable it, set `control = 1` in
-`/data/savagewind/savagewind.ini` and restart. It listens on all interfaces on TCP port 7777, with one client at a time.
-Fetch `/data/savagewind/control-token` over FTP after each start, then run
-`python tools/swctl.py --host <PS5-address> --token-file control-token state` from a PC.
-The token authenticates clients but traffic is **not encrypted**; local homebrew and FTP users can read the token.
-Commands can modify game memory and saves, control input and exit the title; commands and arguments are logged.
-Use only a trusted network, and set `control = 0` and restart when finished. The F12 in-game console UI is not
-available on PS5; see [control commands](docs/CONTROL.md).
+The developer control socket is off by default and is currently unavailable in the PS5 title build: setting
+`control = 1` logs `[control] cannot listen on 0.0.0.0:7777 at nonblocking (error 13)` and opens no port. The desktop
+build's control endpoint, `tools/swctl.py` and the commands in [docs/CONTROL.md](docs/CONTROL.md) remain for desktop
+runs. The F12 in-game console UI is not available on PS5.
 
 ## Troubleshooting
 

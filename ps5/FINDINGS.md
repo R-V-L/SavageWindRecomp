@@ -1673,3 +1673,44 @@ Startup and caching:
 Open: the a6d2 first-start black-screen caveat after the initial console game-code build is still not
 reproduced/diagnosed in this cycle; package-cache A/B and frame/hitch comparison remain; physical F10 cycling and
 the dialogue-font visual check remain to be checked.
+
+## 2026-12-19 — 0.7.1 cleanup candidate: package-cache A/B, quiet font logs, control diagnostics (192.168.1.37, `e380016f1f93`)
+
+Runtime commit `e380016f1f93` (package-read cache off by default, quiet non-glyph `[font]` diagnostics, control
+listen-stage errors, README overlay text) built and installed at `/data/homebrew/PPSA90212/`: `PPSA90212/eboot.bin`
+`16058343e72ed43cfa092a3594094c16afc8c817ff4cfba0373ffd7b4866b145` (143,807,885 bytes) and unchanged
+`PPSA90212/storagebroker.elf` `61ba83fa96c9966322071be136144d5e85982367fa01cf52789547f6137ec433`
+(156,536 bytes). The user's XCI, keys, saves and settings remained on the console; no game files left it.
+
+Package-read cache A/B (candidate `6adddbb`, same save, cache off/on/off):
+- Cache off, first run after deploy (cold OS page cache): `reads=1024 total_ns=3.153743760`; cache counters 0.
+- Cache on: `reads=1024 total_ns=2.227303698`, `cache_lookups=642 cache_hits=41`; `reads=2048
+  total_ns=4.405657326`, `cache_lookups=1053 cache_hits=63`.
+- Cache off repeat (warm OS page cache): `reads=1024 total_ns=2.229323635`, `reads=2048 total_ns=4.354358954`;
+  cache counters 0. The first cache-off run had a cold OS page cache; the warm runs matched within noise while only
+  about 6% of cache lookups hit, so the verified-block cache has no measurable startup benefit. `package_read_cache`
+  now defaults off (still opt-in with `package_read_cache = 1`); `tests/test_ps5_settings.c` asserts the default.
+
+Warm start and final logs (`e380016`):
+- The runtime change forced one game-code cache rebuild: `[gamecode] ready total=328.298 s
+  peak_heap=2824929280 cache_hits=1094 cache_misses=0`; title screen first seen at 336.981 s.
+- Warm start with the final config (`perf_overlay = full`, `sharp_text_font = 0`, `control = 0`):
+  `[gamecode] cache hit image=222200960 load=4.082 s` (ready 4.427 s), game first present 12.016 s, title screen
+  first seen 13.218 s. Full overlay logged `[perf] overlay Full (3840x2160)`, `[perf] sensor thread started (CPU load,
+  clocks, temperatures, fan, power)`, and no sensor error lines; `control = 0` logged no control error.
+- Quiet font logs: 19 and 18 `[font]` lines in the two `e380016` sessions (12 indexed archive groups / 35 sheets, two
+  indexed-sheet hits, cubic worker/live-frame lines), against 111 and 130 `[font]` lines in the cache-on run on
+  `6adddbb`; no non-glyph miss lines.
+- On `6adddbb` the user cycled the overlay with F10 and checked the reconstructed text/prompts, reporting F10 works
+  and the font looks right; Video-row changes logged `[options] Performance overlay = ...` and persisted
+  `perf_overlay` in `savagewind.ini`. The final `e380016` start loaded the persisted Full overlay.
+- `control = 1` on `e380016` logs `[control] cannot listen on 0.0.0.0:7777 at nonblocking (error 13)` and leaves port
+  7777 closed. A root payload probe showed `fcntl`/`ioctl(FIONBIO)` work there (`before=0x2 after=0x6 nonblock=1`),
+  so the failure is specific to the title environment. `README-PS5.md` and `docs/CONTROL.md` now document that the
+  PS5 control listener is unavailable; desktop behavior is unchanged.
+- Validation: console build, `tools/test_ps5_triage.sh`, `python3 tools/i18n_check.py`, and
+  `make -C ps5/storagebroker host-test` passed. Temporary payload slots/processes, `/data/ps5vkctl.log` and test files
+  were removed; user-owned `local/lpz_framegen-4` and `local/capturesps5` slots were kept.
+
+Open: package-cache default is now off; the a6d2 first-start black-screen caveat and B/X/Y on-screen action-prompt
+checks remain open.

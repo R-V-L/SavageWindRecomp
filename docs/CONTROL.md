@@ -25,10 +25,11 @@ SAVAGEWIND_CONTROL=7777 ./savagewind        (Windows: set the variable, then sta
 python tools/swctl.py state
 ```
 
-On PS5, set `control = 1` in `/data/savagewind/savagewind.ini` and restart to enable TCP port 7777; the default is off.
-The listener accepts one client at a time on all interfaces. Each start generates a fresh random token in
-`/data/savagewind/control-token`; fetch it over FTP and use
-`python tools/swctl.py --host <PS5-address> --token-file control-token state`. A client must first send
+The PS5 title does not currently provide a working control listener: setting `control = 1` in
+`/data/savagewind/savagewind.ini` logs `[control] cannot listen on 0.0.0.0:7777 at nonblocking (error 13)` and opens
+no port. On desktop, the listener accepts one client at a time on loopback. Each desktop start generates a fresh random
+token in its data folder's `control-token`; fetch it and use
+`python tools/swctl.py --host <host> --token-file control-token state`. A client must first send
 `auth <64 lowercase hex characters>\n` within five seconds, followed by commands; authentication has no reply.
 Failed or missing authentication closes the connection. `SAVAGEWIND_CONTROL=<port>` selects another port and
 `SAVAGEWIND_DEV=1` enables the default port when those environment variables are available.

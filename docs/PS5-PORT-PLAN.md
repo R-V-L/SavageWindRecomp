@@ -29,8 +29,9 @@ Savage Wind as a native PS5 homebrew title, built from the user's own game files
 Non-goals: store/retail packaging, shipping any game file or generated game code, a software-rendered fallback,
 DLSS, the Metal backend, game version 1.8.2.
 
-The desktop F12/ImGui console UI is not present on PS5. Its command core and memory scanner are available through the
-opt-in LAN control socket; the benchmark retains its save override. See `README-PS5.md` for the security warning.
+The desktop F12/ImGui console UI is not present on PS5. The opt-in LAN control socket is also currently unavailable in
+the PS5 title (listener setup fails at `nonblocking` with error 13); see `README-PS5.md` and `docs/CONTROL.md`.
+Desktop runs retain the control socket; the benchmark retains its save override.
 
 ## Sources and baseline
 
@@ -946,7 +947,8 @@ Text (done on .41):
   retain the original reconstruction. Normal uses 0.94 and Caption 0.91 scale, with at most a 1 px baseline shift;
   bold item names have wider letter spacing. The user checked the title menu, Take/label, inventory and map text and found it
   good. On 2026-12-18 PS5 switched the default back to reconstruction-only text (`sharp_text_font = 0`), keeping
-  `sharp_text_font = 1` as the bundled-font opt-in. Open: dialogue font check.
+  `sharp_text_font = 1` as the bundled-font opt-in. On 2026-12-19 the user checked the reconstructed in-game text and
+  reported it looked right.
 
 ### After M11 (optional) — Community texture packs
 High-resolution texture packs dropped into the existing overlay folder (`runtime/services/fs.c`); never shipped by
