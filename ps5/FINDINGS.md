@@ -1619,3 +1619,57 @@ files `save_0/{0,1,2}` and `option.sav` were written (not copied off the console
 Open: after the first-start game-code build, the first title process showed the Nintendo intro and then stayed
 black for several minutes; restarting the title reached in-game through the cached image. The first process was
 not captured with live klog, so whether it was still loading or stuck is undetermined.
+
+## 2026-12-19 — 0.7.1 candidate: font default, Full overlay crash/fix and helper sensors (192.168.1.37, `6adddbbe1aa9`)
+
+Candidate `SavageWind-PS5-candidate-6adddbbe1aa9.zip`, SHA-256
+`ba61e895ae2766c89f3da134f3e87a61fe28cee5f66e3d5dcc549c2c89bd5b5e`, with `PPSA90212/eboot.bin`
+`ec16a3f2dc68d40edfb13bd891bc2aa1a0c32b4a374a679da62b3c32be2ece35` (143,807,693 bytes) and
+`PPSA90212/storagebroker.elf` `61ba83fa96c9966322071be136144d5e85982367fa01cf52789547f6137ec433`
+(156,536 bytes) installed at `/data/homebrew/PPSA90212/`. The user's own XCI and keys remained in
+`/data/savagewind/import/`; no game files, saves or extracted data left the console.
+
+Font default (`b4afb24`):
+- `sharp_text_font = 0` is now the default, so sharp text reconstructs the game's original bitmap glyphs (cubic
+  worker paths in the log); bundled Open Sans remains available with `sharp_text_font = 1`.
+- A candidate run logged 12 `[font] indexed ...` archive groups (35 sheets) and the 256x1024 glyph sheet
+  `hash 726127a3b63fbd95` as one `[font] ... miss` per process, against 3,301 repeated miss lines in the
+  a6d2 three-minute baseline; the texture cache's per-texture first-miss logging accounts for the remaining
+  one-time lines from other game textures.
+
+Performance overlay (`d1c656f`, `a235ee9`, `ca6d0b5`, `6adddbb`):
+- On candidate `b4afb24`, enabling `Full` produced `[perf] overlay Full` and `[perf] sensor thread started`
+  followed immediately by SIGSEGV (`rip=0`) in `sensor_thread`. The crash dump's registers matched
+  `sceKernelGetCurrentFanDuty`; fan duty is exported only by `libkernel_sys`, whose imports are null in a title,
+  so the GOT call jumped to address 0.
+- Removing the direct fan-duty call fixed the crash (`a235ee9`), but the remaining direct title calls to the
+  kernel sensor APIs did not return readings, so the Full panel showed `--` outside FPS/timings. The root
+  storage helper (payload SDK, `libkernel_web` plus an explicit `libkernel_sys` link for fan duty) could read
+  them all; a temporary probe through the helper returned fan, CPU/SoC temperatures, clocks, power and CPU load.
+- Storage protocol v11 (`SB_SENSORS`) samples CPU load from the idle lanes plus the title PID, CPU/SoC
+  temperatures, CPU/GPU clocks, fan duty and power rails in the root helper; the title's Full-mode thread queries
+  it once per second. Host `make -C ps5/storagebroker host-test` passes, including version gating and framing.
+- On `6adddbb`, the Full panel started cleanly (`[perf] overlay Full`, `[perf] sensor thread started`, no sensor
+  helper/sample error lines) and the user confirmed that all readings showed populated values (CPU/GPU
+  temperatures, clocks, fan, power and CPU load). Video > Performance overlay changes logged
+  `[options] Performance overlay = 1 (FPS)` / `= 2 (Full)` and persisted `perf_overlay` in `savagewind.ini`;
+  the F10 key path shares the same settings save but was not separately pressed in this run.
+- Temporary control/klog/probe payloads and their `/data` test files were removed after testing.
+
+Startup and caching:
+- The runtime change forced one game-code cache rebuild on first start: generation 312.194 s, compile 317.942 s
+  (1,094 object-cache hits, 0 misses), link 0.591 s, cache save, total 326.990 s, peak title heap 2,824,929,280 B;
+  title screen at 335.743 s. Warm start on the next launch loaded the 222,200,960-byte image in 4.073 s
+  (total 4.421 s; title screen 13.534 s from launch with Full overlay).
+- Package read cache was on (default): at 3,072 package reads (987,212,670 bytes, `sequential=639`,
+  `pool_waits=0`), `cache_lookups=1442`, `cache_hits=76`, `cache_fills=2752` (about 5% of lookups hit). The
+  cache-off A/B and frame/hitch comparison were not completed before the console went offline; the benefit is
+  not established yet.
+- Seven `[perf] last 60 s` windows during Full-overlay play: 3,516–3,537 frames, 87.1–88.9% on time, p50
+  17.00 ms, p95 18.50 ms, p99 18.75–19.00 ms, 1–11 hitches, render-thread CPU 4.0–6.1 ms, GPU 6.9–8.2 ms.
+  These are not directly comparable to the a6d2 baseline (different scene, overlay Full active); no fatal,
+  assert or device-loss lines appeared in the candidate run.
+
+Open: the a6d2 first-start black-screen caveat after the initial console game-code build is still not
+reproduced/diagnosed in this cycle; package-cache A/B and frame/hitch comparison remain; physical F10 cycling and
+the dialogue-font visual check remain to be checked.
