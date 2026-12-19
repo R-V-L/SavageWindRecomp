@@ -1582,3 +1582,40 @@ and then faulted during character-literal recovery. The generated `layout.c` is 
 buffer independently. The console compiler now requests volatile, terminated file buffers through its VFS,
 forcing LLVM's read-backed path rather than relying on mapped page-tail contents. This fix still needs
 fresh-start qualification on .39 and regression qualification on .41.
+
+## 2026-12-18 — 0.7.1 sync candidate console qualification (192.168.1.37, candidate `a6d2b006f7fb`)
+
+Candidate `SavageWind-PS5-candidate-a6d2b006f7fb.zip`, SHA-256
+`c414996d26c493f520b07642676f0e3a5e49db0fadd075ee7894a8694a2ed114`, with eboot `e243f18a…`
+(143,728,845 bytes) installed at `/data/homebrew/PPSA90212/`. The title read the user's own XCI (containing
+base, update and two DLC groups) and keys placed in `/data/savagewind/import/`.
+
+The first 0.7.1 link on the console failed because the 0.7.1 `_quick_drop_tick` patch calls the non-`rt_` runtime
+hook `quick_drop_action_tick`, which was absent from `runtime/gamecode_export_symbols.txt`. Commit `a6d2b00` adds
+the hook (149 exports) and covers it in `tools/test_gamecode_link.sh`. Host reproduction against the 1,094
+console-downloaded objects failed with `unresolved symbol quick_drop_action_tick`; with the new export all 1,094
+linked (image 222,201,168 bytes, 0.45 s host, `external_missing=0`). On the console the cached objects were reused
+with 0 misses: generation 321.670 s, link 0.606 s, save 6.260 s, total 335.026 s, peak title heap 2.47 GB;
+`cache/gamecode/last-build.txt` reported `status=ready` and `reused_fresh_image=1`. A later start loaded the
+491,664,160-byte cached image in 4.092 s (`image_cache_hit=1`, total 4.357 s) and entered the game. Background HD
+UI generation finished with manifest `complete=true` and 2,438 textures.
+
+A temporary `/dev/klog` relay loaded through Payload Manager captured the running game (removed after the run;
+the raw log stayed on the local build workspace, not the repository or console data):
+- `[place] swr:1 x=-1112.84 y=237.39 z=1892.06 yaw=-96.4 pitch=-19.6 hour=5.25` (Great Plateau), then moved to
+  `x=-1096.35 y=235.46 z=1873.10` and `x=-1032.61 y=251.37 z=1808.19` while testing;
+- DualSense button/stick changes and `[motion]` about 665 samples/s; option menus changed Colour presets and
+  dialogue text size, and `[input] wheel zoom: map` appeared when testing the map;
+- 12 AudioOut 10 s windows in a 3-minute pass: every window had 0 underruns, 0 errors and 0 dropped frames;
+- `[vk]` 59 samples in the 3-minute pass: 48.5–59.2 fps (mean 58.61), 96.9% on time on average, frames about
+  17.0 ms, internal 2560x1440, `[post] ... fsr3 -> 3840x2160`; `[hd-ui] replaced` and sharp-text active;
+  `[perf] last 60 s`: 3,525 frames, 98.0% on time, p50 17.00/p95 17.25/p99 20.75 ms, 7 hitches, render
+  7.62 ms, GPU 7.24 ms;
+- no fatal, assert, device-loss or Vulkan error lines.
+
+The user confirmed visuals, audio, controls, pause menu, touchpad map and save/reload all worked in-game. Save
+files `save_0/{0,1,2}` and `option.sav` were written (not copied off the console).
+
+Open: after the first-start game-code build, the first title process showed the Nintendo intro and then stayed
+black for several minutes; restarting the title reached in-game through the cached image. The first process was
+not captured with live klog, so whether it was still loading or stuck is undetermined.
