@@ -1256,7 +1256,7 @@ static VkSpan guest_copy(uint64_t addr, uint64_t size) {
 // ================================================================== worker threads (shader / pipeline builds)
 // First-use compiles run off the render thread; draws needing them are skipped until ready (as on Metal).
 // SAVAGEWIND_SYNC_SHADERS=1 builds on first use, blocking (deterministic tests).
-typedef struct Job { void (*fn)(void *); void *arg; struct Job *next; } Job;
+typedef struct Job { void (*fn)(void *); void *arg; _Atomic int *state; struct Job *next; } Job;
 static Job *jobs_head, *jobs_tail;
 static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t jobs_cond = PTHREAD_COND_INITIALIZER;
@@ -1277,14 +1277,45 @@ static void *worker(void *a) {
     return NULL;
 }
 
-static bool job_run_one(void) {
+// A waiting draw needs one particular build. Run that job here if it is still queued instead of taking an unrelated
+// job from the front (a queued chain of other builds would delay it), and leave the rest to the workers.
+static Job *tjobs_head, *tjobs_tail;
+static pthread_mutex_t tjobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool job_run_waiting(_Atomic int *state) {
+    Job *j = NULL;
     pthread_mutex_lock(&jobs_lock);
-    Job *j = jobs_head;
-    if (j) {
+    if (jobs_head && jobs_head->state == state) {
+        j = jobs_head;
         jobs_head = j->next;
         if (!jobs_head) jobs_tail = NULL;
+    } else if (jobs_head) {
+        Job **p = &jobs_head->next;
+        while (*p && (*p)->state != state) p = &(*p)->next;
+        if ((j = *p)) {
+            *p = j->next;
+            if (!j->next) jobs_tail = p == &jobs_head ? NULL : (Job *)((char *)p - offsetof(Job, next));
+        }
     }
     pthread_mutex_unlock(&jobs_lock);
+    if (j) {
+        j->fn(j->arg);
+        free(j);
+        return true;
+    }
+    pthread_mutex_lock(&tjobs_lock);
+    if (tjobs_head && tjobs_head->state == state) {
+        j = tjobs_head;
+        tjobs_head = j->next;
+        if (!tjobs_head) tjobs_tail = NULL;
+    } else if (tjobs_head) {
+        Job **p = &tjobs_head->next;
+        while (*p && (*p)->state != state) p = &(*p)->next;
+        if ((j = *p)) {
+            *p = j->next;
+            if (!j->next) tjobs_tail = p == &tjobs_head ? NULL : (Job *)((char *)p - offsetof(Job, next));
+        }
+    }
+    pthread_mutex_unlock(&tjobs_lock);
     if (!j) return false;
     j->fn(j->arg);
     free(j);
@@ -1306,8 +1337,6 @@ static bool sync_shaders(void) {
 // the translation itself is re-entrant - and translating on the game thread cost up to ~90 ms per frame on entering
 // an area). Compiles go on to the workers.
 static pthread_mutex_t translate_lock = PTHREAD_MUTEX_INITIALIZER;  // (compute shaders translate on the game thread)
-static Job *tjobs_head, *tjobs_tail;
-static pthread_mutex_t tjobs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t tjobs_cond = PTHREAD_COND_INITIALIZER;
 static void *translator(void *a) {
     (void)a;
@@ -1333,12 +1362,12 @@ static void run_inline(void (*fn)(void *), void *arg) {
     fn(arg);
     if (--depth == 0) ft_add(FT_BUILD_INLINE_NS, SDL_GetTicksNS() - t0);
 }
-static void run_translate(void (*fn)(void *), void *arg) {
+static void run_translate(void (*fn)(void *), void *arg, _Atomic int *state) {
     if (sync_shaders()) { run_inline(fn, arg); return; }
     static bool started;
     if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
     Job *j = malloc(sizeof *j);
-    j->fn = fn; j->arg = arg; j->next = NULL;
+    j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&tjobs_lock);
     if (tjobs_tail) tjobs_tail->next = j; else tjobs_head = j;
     tjobs_tail = j;
@@ -1346,7 +1375,7 @@ static void run_translate(void (*fn)(void *), void *arg) {
     pthread_mutex_unlock(&tjobs_lock);
 }
 
-static void run_job(void (*fn)(void *), void *arg) {
+static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
     if (sync_shaders()) { run_inline(fn, arg); return; }
     static bool started;
     if (!started) {
@@ -1359,7 +1388,7 @@ static void run_job(void (*fn)(void *), void *arg) {
         for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
     }
     Job *j = malloc(sizeof *j);
-    j->fn = fn; j->arg = arg; j->next = NULL;
+    j->fn = fn; j->arg = arg; j->state = state; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
     if (jobs_tail) jobs_tail->next = j; else jobs_head = j;
     jobs_tail = j;
@@ -3813,7 +3842,7 @@ static void translate_program(void *arg) {
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
-    run_job(compile_program, p);
+    run_job(compile_program, p, &p->state);
 }
 
 // Asynchronous shaders: a program whose translations are in memory and whose modules are built (the pre-warm made
@@ -3913,7 +3942,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     p->vkey = *vkey;
     p->fkey = *fkey;
     if (!sync_shaders() && program_ready_now(p)) return p;
-    run_translate(translate_program, p);
+    run_translate(translate_program, p, &p->state);
     return p;
 }
 
@@ -9011,7 +9040,7 @@ static CsProg *compute_program(NvnProgram *np) {
         if (!cp->local[i]) cp->local[i] = 1;
     }
     save_glsl(cp->si->msl, ss->code_addr, "cs");
-    run_job(build_compute, cp);
+    run_job(build_compute, cp, &cp->p.state);
     return cp;
 }
 
@@ -9856,7 +9885,7 @@ static void wait_built(_Atomic int *state) {  // (0 building: until built or fai
     if (atomic_load(state) != 0 || sync_shaders()) return;
     uint64_t t0 = SDL_GetTicksNS();
     while (atomic_load(state) == 0 && SDL_GetTicksNS() - t0 < 5000000000ull) {
-        if (job_run_one()) continue;
+        if (job_run_waiting(state)) continue;
         if (SDL_GetTicksNS() - t0 < 2000000ull) { SDL_CPUPauseInstruction(); continue; }
         SDL_Delay(1);
     }
@@ -10840,7 +10869,7 @@ static void draw_(CmdRec *r, bool indexed) {
             bool must = one_shot_target() || draw_must_happen();
             VkPipeline ready = sync_shaders() ? VK_NULL_HANDLE : warm_ready(pr->vi, pr->fi, &k.s);
             if (ready) { pp->pipe = ready; atomic_store(&pp->state, 1); atomic_fetch_add(&stat_warm, 1); }
-            else if (sync_shaders() || !link_now(pp, must)) run_job(build_pipeline, pp);  // (asynchronous: a link alone is done here)
+            else if (sync_shaders() || !link_now(pp, must)) run_job(build_pipeline, pp, &pp->state);  // (asynchronous: a link alone is done here)
         }
         dmemo.pipe.k = k;
         dmemo.pipe.pp = pp;
