@@ -362,6 +362,8 @@ typedef struct {
     int text_size;       // Accessibility > Dialogue text size, percent (TEXT_SIZE_CHOICES, vulkan/exec.c)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool render_profile; // (diagnostics) the render thread's time by command kind (vulkan/rprof.h); ini only
+    int vk_lean_usage;   // (diagnostics) view-format lists / DCC experiment: -1 auto, 0 off, 1 on; ini only
+    int gpu_prof_route;  // (diagnostics) benchmark route second for one per-pass GPU timestamp capture; ini only
     bool vk_recorder;    // (A/B) Vulkan calls on a recorder thread of their own (vulkan/record.h, upstream PR #189); ini only
     bool log_sync;       // PS5 klog A/B: write on the calling thread instead of the logger
     bool package_read_coalesce; // PS5: one aligned file read per verified package request (A/B: ini 0)

@@ -1578,7 +1578,7 @@ static void st_defaults(void) {
 void vk_exec_init(void) {
     prof = getenv("SAVAGEWIND_VK_PROF") != NULL;
     rprof_init();
-    profd = (prof && atoi(getenv("SAVAGEWIND_VK_PROF")) != 2) || g_rprof;
+    profd = prof && atoi(getenv("SAVAGEWIND_VK_PROF")) != 2;  // (rprof uses rp_now itself; SDL_GetTicksNS is ~1 us on PS5)
     prof_gpu_finish_hook(gp_finish_capture);
     no_dyn_cache = getenv("SAVAGEWIND_VK_NO_DYN_CACHE") != NULL;
     if (prof) prof_up_ns = 0;

@@ -405,7 +405,8 @@ static void pick_device(void) {
     if (g_vk.props.vendorID == 0x8086 && lean_default && g_vk.props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215))
         lean_default = false;
 #endif
-    g_vk.lean_usage = lean && *lean ? atoi(lean) != 0 : lean_default;
+    g_vk.lean_usage = lean && *lean ? atoi(lean) != 0
+                     : g_settings.vk_lean_usage >= 0 ? g_settings.vk_lean_usage != 0 : lean_default;
     LOG("[vk] view format lists %s\n", g_vk.lean_usage ? "on" : "off");
     perfmon_set_gpu_hint(g_vk.props.deviceName);
 #ifdef __linux__

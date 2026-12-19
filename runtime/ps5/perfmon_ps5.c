@@ -124,6 +124,7 @@ bool perfmon_position(float out[3]) {
 }
 
 // ---- sensor sampler (through the storage helper)
+static _Atomic int g_overlay_sensors, g_benchmark_sensors;
 static _Atomic int g_sensors_on;
 static _Atomic int g_thread_started;
 
@@ -179,8 +180,10 @@ static void *sensor_thread(void *arg) {
     return NULL;
 }
 
-void ps5_perfmon_set_sensors(int on) {
-    atomic_store_explicit(&g_sensors_on, on != 0, memory_order_release);
+static void sensor_update(void) {
+    bool on = atomic_load_explicit(&g_overlay_sensors, memory_order_acquire) ||
+              atomic_load_explicit(&g_benchmark_sensors, memory_order_acquire);
+    atomic_store_explicit(&g_sensors_on, on, memory_order_release);
     if (!on) return;
     int expected = 0;
     if (atomic_compare_exchange_strong(&g_thread_started, &expected, 1)) {
@@ -197,6 +200,16 @@ void ps5_perfmon_set_sensors(int on) {
             }
         }
     }
+}
+
+void ps5_perfmon_set_sensors(int on) {
+    atomic_store_explicit(&g_overlay_sensors, on != 0, memory_order_release);
+    sensor_update();
+}
+
+void ps5_perfmon_set_benchmark_sensors(int on) {
+    atomic_store_explicit(&g_benchmark_sensors, on != 0, memory_order_release);
+    sensor_update();
 }
 
 RT_ON_RESET(perfmon_ps5_reset) {

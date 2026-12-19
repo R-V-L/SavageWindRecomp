@@ -34,7 +34,9 @@
 #include "settings.h"
 #include "window_size.h"
 #ifdef __PROSPERO__
+#include "perfmon.h"
 #include "ps5/dynamic_resolution.h"
+#include "ps5/perfmon_ps5.h"
 #include "storage_ps5.h"
 #include <ps5platform/heap.h>
 #include <ps5platform/kernel.h>
@@ -57,8 +59,13 @@ bool benchmark_on(void) {
     if (g_on < 0) {
         struct stat st;
         g_on = rt_data_stat("benchmark.txt", &st) == 0;
-        if (g_on) LOG("[bench] benchmark.txt: the built-in benchmark runs (Great Plateau camera route, %d s measured), "
-                      "then the game closes\n", ROUTE_S);
+        if (g_on) {
+            LOG("[bench] benchmark.txt: the built-in benchmark runs (Great Plateau camera route, %d s measured), "
+                "then the game closes\n", ROUTE_S);
+#ifdef __PROSPERO__
+            ps5_perfmon_set_benchmark_sensors(1);
+#endif
+        }
     }
     return g_on;
 }
@@ -257,9 +264,11 @@ bool benchmark_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, i
         else if (title) set_state(B_TITLE, now);
         else if (now - g_t0 > TITLE_TIMEOUT_S * S) finish("the title screen never came");
         break;
-    case B_TITLE: {  // A for 150 ms once a second: the title's prompt, then Continue; from 4 s on, B every 4 s
+    case B_TITLE: {  // A for 150 ms once a second: the title's prompt, then Continue; B for the DLC page
         uint64_t t = now - g_state_t;
-        if (t % S < S * 15 / 100) *buttons = t >= 4 * S && t % (4 * S) < S ? 2 : 1;  // (bits 0: A, 1: B, hle/input.c)
+        if (g_settings.auto_continue) *buttons = 0;  // (Start at Continue drives the title itself)
+        else if (framepace_dlc_ui()) *buttons = t % (1200 * S / 1000) < (125 * S / 1000) ? 2 : 0;
+        else *buttons = t % S < S * 15 / 100 ? 1 : 0;
         if (loading) { set_state(B_LOADING, now); break; }
         if (!title) {
             if (!away) away = now;
@@ -313,6 +322,14 @@ static struct { int w, h; uint64_t ns; } g_sizes[32];
 static int g_nsizes;
 static double g_size_w_ns, g_size_h_ns;
 static uint64_t g_size_ns;
+typedef struct { double sum, time; } PwrAcc;
+static PwrAcc g_pw_total, g_pw_gpu, g_pw_cpu_total, g_pw_cpu_game, g_pw_cpu_clk, g_pw_gpu_clk;
+static PwrAcc g_pw_cpu_temp, g_pw_soc_temp, g_pw_fan;
+static bool g_gpuprof_asked;
+static void pwr_add(PwrAcc *a, float v, double dt) {
+    if (v >= 0 && dt > 0) { a->sum += (double)v * dt; a->time += dt; }
+}
+static double pwr_avg(const PwrAcc *a) { return a->time > 0 ? a->sum / a->time : -1.0; }
 
 int benchmark_gpu_load(void) {
     if (__atomic_load_n(&g_on, __ATOMIC_RELAXED) != 1 ||
@@ -379,6 +396,31 @@ void benchmark_frame(uint64_t frame, uint64_t dt_ns, uint64_t render_ns, uint64_
         g_soak_on_time += dt_ns <= framepace_period_ns() + framepace_period_ns() / 20;
         g_soak_hitches += hitch != NULL;
     } else if (elapsed >= ROUTE_S * S) { finish(NULL); return; }
+#ifdef __PROSPERO__
+    if (!g_soak_minutes) {  // power, clocks and load averaged over the measured frames
+        PerfStats ps;
+        Ps5PerfExtra x;
+        perfmon_snapshot(&ps);
+        ps5_perfmon_extra(&x);
+        double dts = (double)dt_ns / 1e9;
+        pwr_add(&g_pw_total, x.total_power_w, dts);
+        pwr_add(&g_pw_gpu, ps.gpu_power_w, dts);
+        pwr_add(&g_pw_cpu_total, ps.cpu_total_pct, dts);
+        pwr_add(&g_pw_cpu_game, ps.cpu_game_pct, dts);
+        pwr_add(&g_pw_cpu_clk, x.cpu_clock_mhz, dts);
+        pwr_add(&g_pw_gpu_clk, ps.gpu_clock_mhz, dts);
+        pwr_add(&g_pw_cpu_temp, ps.cpu_temp_c, dts);
+        pwr_add(&g_pw_soc_temp, x.soc_temp_c, dts);
+        pwr_add(&g_pw_fan, x.fan_pct, dts);
+    }
+    if (g_settings.gpu_prof_route > 0 && !g_gpuprof_asked &&
+        elapsed >= (uint64_t)g_settings.gpu_prof_route * S) {
+        extern volatile int g_gpuprof_request;
+        g_gpuprof_asked = true;
+        g_gpuprof_request = 1;
+        LOG("[bench] GPU profile requested at route %.1f s\n", (double)elapsed / 1e9);
+    }
+#endif
     if (!g_n) g_first_frame = frame;
     if (g_n == MAX_FRAMES || (g_soak_minutes && elapsed >= ROUTE_S * S)) return;
     uint64_t period = framepace_period_ns();
@@ -513,6 +555,9 @@ static Dist dist(const float *v, int n) {
 static void finish(const char *failure) {
     if (g_state == B_DONE || g_state == B_PAN) return;
     g_state = B_DONE;  // (the presents stop being measured)
+#ifdef __PROSPERO__
+    ps5_perfmon_set_benchmark_sensors(0);
+#endif
     if (!failure && g_save_check) {
         LOG("[bench] save_check unavailable: runtime has no game-level save or load trigger; "
             "filesystem writes alone do not establish a successful game save and reload\n");
@@ -531,6 +576,12 @@ static void finish(const char *failure) {
     } else {
         Dist f = dist(g_dt, g_n), r = dist(g_render, g_n), g = dist(g_guest, g_n), u = dist(g_gpu, g_ngpu);
         mean = f.mean, p95 = f.p95;
+#ifdef __PROSPERO__
+        double pw_total = pwr_avg(&g_pw_total), pw_gpu = pwr_avg(&g_pw_gpu);
+        double clk_cpu = pwr_avg(&g_pw_cpu_clk), clk_gpu = pwr_avg(&g_pw_gpu_clk);
+        double pct_cpu_all = pwr_avg(&g_pw_cpu_total), pct_cpu_game = pwr_avg(&g_pw_cpu_game);
+        double temp_cpu = pwr_avg(&g_pw_cpu_temp), temp_soc = pwr_avg(&g_pw_soc_temp), fan_pct = pwr_avg(&g_pw_fan);
+#endif
         int iw, ih;
         internal_size(&iw, &ih);
         char ifrom[48] = "the settings";
@@ -571,6 +622,12 @@ static void finish(const char *failure) {
                                r.mean, r.p95, r.max, g_ncpu ? g_present_cpu / g_ncpu : 0.0, g_ncpu ? g_fg_cpu / g_ncpu : 0.0,
                                g_nfg_frames ? "on" : "off", g_nfg_frames, g_ncpu, g.mean, g.p95, g.max, g_ngpu, u.mean,
                                u.p95, u.max);
+#ifdef __PROSPERO__
+        at += (size_t)snprintf(text + at, sizeof text - at,
+                               "power/clock per measured frame: rails total %.1f W avg (GPU rail %.1f W); CPU %.0f MHz, "
+                               "GPU %.0f MHz; CPU load %.0f%% total, %.0f%% game; CPU %.0f C, SoC %.0f C, fan %.0f%%\n",
+                               pw_total, pw_gpu, clk_cpu, clk_gpu, pct_cpu_all, pct_cpu_game, temp_cpu, temp_soc, fan_pct);
+#endif
         // the presents: their rate, the intervals between them (when each was handed to the display; at 119.88 Hz one
         // refresh is 8.34 ms) and frame generation's GPU time per generated frame
         int np = __atomic_load_n(&g_npresents, __ATOMIC_ACQUIRE), niv = np > 1 ? np - 1 : 0;
@@ -625,11 +682,14 @@ static void finish(const char *failure) {
         at += (size_t)snprintf(text + at, sizeof text - at,
                                "result mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f on_time=%.1f hitches=%d render_ms=%.2f guest_ms=%.2f "
                                "gpu_ms=%.2f frames=%d presented_fps=%.1f game_fps=%.1f present_iv_p95_ms=%.2f fg_gpu_ms=%.3f "
-                               "internal=%dx%d internal_min=%dx%d internal_mean=%.1fx%.1f internal_max=%dx%d steps=%s gpu_load=%d\n",
+                               "internal=%dx%d internal_min=%dx%d internal_mean=%.1fx%.1f internal_max=%dx%d steps=%s gpu_load=%d "
+                               "power_total_w=%.2f power_gpu_w=%.2f cpu_mhz=%.0f gpu_mhz=%.0f cpu_total_pct=%.1f "
+                               "cpu_game_pct=%.1f cpu_temp_c=%.0f soc_temp_c=%.0f fan_pct=%.1f\n",
                                f.mean, f.p95, f.p99, g_n ? 100.0 * g_on_time / g_n : 0.0, g_hitches, r.mean, g.mean, u.mean,
                                g_n, presented_fps, game_fps, pi.p95, fd.mean, iw, ih, g_sizes[min_i].w, g_sizes[min_i].h,
                                g_size_ns ? g_size_w_ns / g_size_ns : iw, g_size_ns ? g_size_h_ns / g_size_ns : ih,
-                               g_sizes[max_i].w, g_sizes[max_i].h, steps, g_gpu_load_ms);
+                               g_sizes[max_i].w, g_sizes[max_i].h, steps, g_gpu_load_ms,
+                               pw_total, pw_gpu, clk_cpu, clk_gpu, pct_cpu_all, pct_cpu_game, temp_cpu, temp_soc, fan_pct);
 #else
         at += (size_t)snprintf(text + at, sizeof text - at,
                                "result mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f on_time=%.1f hitches=%d render_ms=%.2f guest_ms=%.2f "

@@ -21,8 +21,10 @@ typedef struct {
 // The latest sensor values; fields the console does not report stay negative (-1).
 void ps5_perfmon_extra(Ps5PerfExtra *out);
 
-// Start/stop sensor sampling. The sampler thread only runs while enabled (the overlay calls this for its Full mode).
+// Start/stop sensor sampling. The sampler thread only runs while enabled (the overlay calls this for its Full mode;
+// the benchmark calls the separate setter so its power numbers do not depend on the overlay setting).
 void ps5_perfmon_set_sensors(int on);
+void ps5_perfmon_set_benchmark_sensors(int on);
 
 #ifdef __cplusplus
 }
