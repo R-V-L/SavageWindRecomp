@@ -134,7 +134,7 @@ $ns/libfmt/bin/linux/libfmt.a $ns/liblz4/bin/linux/liblz4.a $ns/libmbedtls/bin/l
 $shaderc/lib/libshaderc_combined.a ${ffmpeg[*]:1} $fonts/lib/libfreetype.a --end-group"
 app=$(bash ps5/tools/build-title.sh "$title_name" \
     "${console_sources[@]}" runtime/platform/main_ps5.c runtime/platform/s7_ps5.c runtime/platform/ps5.c runtime/platform/gamelib_ps5.c \
-    runtime/platform/exefs_ps5.c runtime/platform/home_art_ps5.cpp runtime/ps5/sdl_shim.c runtime/ps5/log.c runtime/ps5/unavailable.c runtime/ps5/fsr_api_ps5.cpp runtime/ps5/option_rows_ps5.cpp runtime/ps5/diagnostics.cpp \
+    runtime/platform/exefs_ps5.c runtime/platform/home_art_ps5.cpp runtime/ps5/sdl_shim.c runtime/ps5/log.c runtime/ps5/unavailable.c runtime/ps5/fsr_api_ps5.cpp runtime/ps5/option_rows_ps5.cpp runtime/ps5/diagnostics.cpp runtime/ps5/perfmon_ps5.c \
     runtime/ps5/window.c runtime/ps5/input.c runtime/ps5/audio.c runtime/ps5/keyboard.c \
     runtime/ps5/heap_arenas.c runtime/ps5/dynamic_resolution.c runtime/ps5/control_memory.c \
     runtime/ps5/libc_aliases.S \
@@ -162,7 +162,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/hle/nvn_boot.c runtime/hle/framepace.c runtime/hle/motion.c runtime/hle/swkbd.c \
     runtime/hle/input.c runtime/hle/bindings.c runtime/hle/wheel_zoom.c runtime/hle/movie.c \
     runtime/hle/freecam.c runtime/hle/photo.c \
-    runtime/ui/game_options.mm runtime/ui/i18n.mm runtime/ps5/video_page.cpp runtime/nvn/glyphs.c runtime/nvn/player_font.c runtime/nvn/sharp_ui.c \
+    runtime/ui/game_options.mm runtime/ui/i18n.mm runtime/ps5/video_page.cpp runtime/ps5/perf_overlay.cpp runtime/nvn/glyphs.c runtime/nvn/player_font.c runtime/nvn/sharp_ui.c \
     runtime/nvn/hd_ui_policy.c runtime/nvn/hd_ui_extract.c runtime/nvn/hd_ui_ncnn.cpp runtime/nvn/hd_ui_dds.cpp runtime/nvn/hd_ui_generate.cpp \
     runtime/nvn/hw_illust.c runtime/nvn/text_redraw.c \
     "${bc7#$root/}/bc7enc.cpp" "${bc7#$root/}/bc7decomp.cpp" \

@@ -6,6 +6,7 @@
 #include "../perfmon.h"
 #include "../ui/menu.h"
 #include "../nvn/vulkan/framegen.h"
+#include <SDL3/SDL.h>
 #include "../services/save_profiles.h"
 #include "../settings.h"
 #include <stdint.h>
@@ -46,8 +47,18 @@ int ps5_keyboard_is_open(void);               // runtime/ps5/keyboard.c
 
 // ---- the overlay menu (runtime/ui/menu.mm, ImGui; opened with keys): none, and the display plane takes no requests.
 // A binding capture (the game's Options screen) still takes the press first, as the menu's event handler does, and
-// the game gets no input while it runs.
-bool menu_handle_event(const SDL_Event *e) { return bind_capture_event(e); }
+// the game gets no input while it runs. F10 cycles the native performance overlay (Off / FPS / Full) unless a text
+// field or binding capture has the keyboard, as in the desktop menu.
+bool menu_handle_event(const SDL_Event *e) {
+    if (bind_capture_event(e)) return true;
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.scancode == SDL_SCANCODE_F10 &&
+        !ps5_keyboard_is_open() && !game_options_input_hold()) {
+        g_settings.perf_overlay = (g_settings.perf_overlay + 1) % 3;
+        settings_save();
+        return true;
+    }
+    return false;
+}
 bool menu_is_open(void) { return false; }
 bool menu_input_captured(void) { return ps5_keyboard_is_open() || game_options_input_hold(); }
 bool menu_cursor_free(void) { return false; }  // (no Esc to free a cursor: the mouse always turns the camera)
@@ -60,10 +71,3 @@ void menu_open_page(int id) { (void)id; }
 bool menu_size_list_up(void) { return false; }
 // Window size's list: the PS5 Video page has no Window size row (runtime/ps5/video_page.cpp)
 void menu_size_list_open(void) { LOG("[options] no window size list on the PS5\n"); }
-
-// ---- the performance overlay's numbers (runtime/perfmon.c; shown by the overlay menu)
-void perfmon_frame(void) {}
-void perfmon_generated_frame(void) {}
-void perfmon_snapshot(PerfStats *out) { if (out) memset(out, 0, sizeof *out); }
-bool perfmon_position(float out[3]) { (void)out; return false; }
-void perfmon_set_gpu_hint(const char *name) { (void)name; }

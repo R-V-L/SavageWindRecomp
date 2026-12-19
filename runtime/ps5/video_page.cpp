@@ -5,8 +5,9 @@
 // Frame generation: On / Off (M7: PS5_MihawkGen, runtime/nvn/vulkan/mihawk.cpp; the desktop's frame_generation
 // setting), offered only while the display runs at 119.88 Hz: each game frame is then presented twice, so the TV shows
 // twice the frame-rate limit (60 -> 120). HDR is offered when VideoOut advertises an HDR10 format; the image remains
-// SDR internally and is encoded for HDR at presentation. VSync (FIFO is fixed, D4) and the performance overlay are
-// left out. Choices persist in savagewind.ini through the storage broker (settings_save).
+// SDR internally and is encoded for HDR at presentation. VSync (FIFO is fixed, D4) is left out; the performance overlay
+// is drawn by the native panel (runtime/ps5/perf_overlay.cpp). Choices persist in savagewind.ini through the storage
+// broker (settings_save).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <stdio.h>
 
@@ -182,6 +183,17 @@ void video_page(std::vector<Item> &v) {
     v.push_back(hd);
     v.push_back(video_async_shaders());
     v.push_back(video_shadows());
+    v.push_back(choice(P_VIDEO, "Performance overlay", "Frame rate and system load in a corner. Also F10.",
+                       [](const Item &) { return 3; },
+                       [](const Item &, int x) {
+                           static const char *const names[] = {"Off", "FPS", "Full"};
+                           return tr(names[x]);
+                       },
+                       [](const Item &) { return g_settings.perf_overlay; },
+                       [](const Item &, int x) {
+                           g_settings.perf_overlay = x;
+                           settings_save();
+                       }, PERF_OFF));
 }
 
 // Quit: no start screen or desktop here; both answers close the title (runtime/platform/main_ps5.c), back to the

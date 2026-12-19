@@ -48,6 +48,7 @@
 #include "../renderer.h"
 #ifdef __PROSPERO__
 #include "../../ps5/dynamic_resolution.h"
+#include "../../ps5/perf_overlay.h"
 #include "../startup_splash_source.h"
 #include "../../storage_ps5.h"
 #endif
@@ -3286,6 +3287,126 @@ static void capture_write(const char *path, const uint8_t *px, uint32_t w, uint3
     pthread_detach(th);
 }
 
+#ifdef __PROSPERO__
+// ---- PS5 performance overlay: one reusable small image holds the CPU-rasterized panel. It is uploaded when
+// runtime/ps5/perf_overlay.cpp's cached panel generation changes and copied into each presented frame's 8-bit image.
+// The image has a fixed capacity so sizing never changes while earlier frames are in flight; its format follows the
+// window image (BGRA8 UNORM on the console).
+#define PS5_OV_W 1024
+#define PS5_OV_H 600
+static VkImage ps5_ov_img;
+static VmaAllocation ps5_ov_mem;
+static VkFormat ps5_ov_fmt;
+static VkImageLayout ps5_ov_layout;
+static uint32_t ps5_ov_gen;
+static bool ps5_ov_failed_logged;
+
+static void ps5_ov_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to,
+                           VkAccessFlags2 src_access, VkAccessFlags2 dst_access) {
+    VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                               .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .srcAccessMask = src_access,
+                               .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstAccessMask = dst_access,
+                               .oldLayout = from, .newLayout = to,
+                               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                               .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                               .image = img,
+                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                           .pImageMemoryBarriers = &b};
+    rec_CmdPipelineBarrier2(cb, &di);
+}
+
+static void ps5_overlay_reset_gpu(void) {
+    if (ps5_ov_img) {
+        vmaDestroyImage(g_vk.vma, ps5_ov_img, ps5_ov_mem);
+        ps5_ov_img = VK_NULL_HANDLE;
+        ps5_ov_mem = VK_NULL_HANDLE;
+    }
+    ps5_ov_fmt = VK_FORMAT_UNDEFINED;
+    ps5_ov_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ps5_ov_gen = 0;
+    ps5_perf_overlay_reset();
+}
+
+static bool ps5_overlay_draw(VkCommandBuffer cb, uint32_t frame_img, bool hdr_game) {
+    bool bgra = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
+    bool rgba = g_vk.sc_format == VK_FORMAT_R8G8B8A8_UNORM || g_vk.sc_format == VK_FORMAT_R8G8B8A8_SRGB;
+    if (!bgra && !rgba) return false;
+    int W = (int)g_vk.sc_extent.width, H = (int)g_vk.sc_extent.height;
+    const uint8_t *px = NULL;
+    int pw = 0, ph = 0, margin = 0;
+    uint32_t gen = 0;
+    if (!ps5_perf_overlay_get(W, H, bgra, &px, &pw, &ph, &margin, &gen)) return false;
+    if (!px || pw <= 0 || ph <= 0 || pw > PS5_OV_W || ph > PS5_OV_H) return false;
+    int x = W - margin - pw, y = margin;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + pw > W || y + ph > H) return false;
+    if (!ps5_ov_img) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = g_vk.sc_format, .extent = {PS5_OV_W, PS5_OV_H, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &ps5_ov_img, &ps5_ov_mem, NULL) != VK_SUCCESS) {
+            if (!ps5_ov_failed_logged) {
+                ps5_ov_failed_logged = true;
+                LOG("[perf] overlay: could not allocate its image\n");
+            }
+            ps5_ov_img = VK_NULL_HANDLE;
+            return false;
+        }
+        ps5_ov_fmt = g_vk.sc_format;
+        ps5_ov_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ps5_ov_gen = 0;
+    } else if (ps5_ov_fmt != g_vk.sc_format) {
+        return false;  // (the swapchain format changed; backend_reset recreates the image)
+    }
+    VkImage target = g_vk.sc_images[frame_img];
+    if (hdr_game) {
+        ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkClearColorValue zero = {.float32 = {0, 0, 0, 0}};
+        VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        rec_CmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+    } else {
+        ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    }
+    if (ps5_ov_gen != gen) {
+        VkImageLayout from = ps5_ov_layout;
+        VkAccessFlags2 src = from == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                 ? (VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT) : 0;
+        ps5_ov_barrier(cb, ps5_ov_img, from, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, src,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkSpan sp = vk_transient_copy(px, (uint64_t)pw * (uint64_t)ph * 4, 16);
+        VkBufferImageCopy rg = {.bufferOffset = sp.off, .bufferRowLength = (uint32_t)pw,
+                                .bufferImageHeight = (uint32_t)ph,
+                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                .imageExtent = {(uint32_t)pw, (uint32_t)ph, 1}};
+        rec_CmdCopyBufferToImage(cb, sp.buf, ps5_ov_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+        ps5_ov_barrier(cb, ps5_ov_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        ps5_ov_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        ps5_ov_gen = gen;
+    }
+    VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {0, 0, 0},
+                        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                        .dstOffset = {x, y, 0}, .extent = {(uint32_t)pw, (uint32_t)ph, 1}};
+    rec_CmdCopyImage(cb, ps5_ov_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    return true;
+}
+#endif
+
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 static int frame_kind;  // (frame generation: PRES_GEN / PRES_AFTER_GEN for the next vk_frame_end's present,
 static int frame_pos = 1, frame_n = 1;  // its place in the group: present_wait_turn)
@@ -3299,6 +3420,8 @@ void vk_frame_end(const char *shot_path) {
         extern void benchmark_load_record(VkCommandBuffer cb);
         benchmark_load_record(cb);
     }
+    if (ps5_overlay_draw(cb, cur_frame.image, hdr_game) && hdr_game)
+        cur_frame.menu = true;  // (the HDR float picture composites the 8-bit image as its UI layer)
 #endif
     VkSpan shot = {0};
     bool capture = frame_capture[0] != 0;
@@ -4764,6 +4887,9 @@ void backend_reset(void) {
     extern void vk_exec_reset(void);
     vk_textures_reset();
     vk_exec_reset();
+#ifdef __PROSPERO__
+    ps5_overlay_reset_gpu();
+#endif
     g_last_presented = NULL;
 }
 void backend_guest_memory_reset(void) {}  // (exec.c: the next SetHeapSize maps the heap again, or it is imported on first use)
