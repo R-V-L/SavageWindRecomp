@@ -39,4 +39,6 @@ rt_udf
 rt_vfr_update
 rt_yaz0
 rt_yaz0_done
+# Non-rt patch hook emitted by tools/patches.py (_quick_drop_tick).
+quick_drop_action_tick
 setjmp

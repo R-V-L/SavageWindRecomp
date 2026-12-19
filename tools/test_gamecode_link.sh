@@ -3,13 +3,17 @@ set -eu
 
 python3 - <<'PY'
 import importlib.util
+from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("exports", "ps5/tools/gen-gamecode-exports.py")
 exports = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exports)
 names = exports.emitted_names()
+manifest = {line.strip() for line in Path("runtime/gamecode_export_symbols.txt").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")}
 assert {"rt_pc_button_group", "rt_infinite_arrows"} <= names
 assert not {"rt_pc_button_g", "rt_infinite_", "rt_fsub_s"} & names
+assert "quick_drop_action_tick" in names | manifest
 PY
 
 # Run from the repository root. --real and --cache extract the private PC-built archive.
