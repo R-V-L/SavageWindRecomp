@@ -1425,7 +1425,10 @@ static void fill_state(Cpu *c) {
     uint64_t raw = in_menu ? (kbtn | pbtn)
                            : act_gameplay_buttons(kbtn | pbtn, game_key, pad_menu ? 0 : host_buttons);
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow) | script_buttons;
-    if (!menu) b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
+    // Title automation and test scripts are added even while the window reports no focus, and again after the
+    // gameplay filters below so a consumed action or a context latch cannot swallow them.
+    uint64_t auto_b = !menu_input_captured() ? auto_continue_buttons(b) : 0;
+    b |= auto_b;
     b=pc_cursor_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
     bool in_play = !in_menu && !pc_cursor_active() && !framepace_in_event() && !framepace_dialogue_ui();
@@ -1487,6 +1490,7 @@ static void fill_state(Cpu *c) {
                         in_play && !dualstick_on() && !pc_gyro_keyboard_active() && !freecam_active();
     b = act_poll(!in_menu, b, guard_assist ? g_settings.guard_crouch : GUARD_ACTION_ON,
                  guard_assist ? g_settings.guard_scope : GUARD_ACTION_ON);
+    b |= script_buttons | auto_b;
     // stick directions also appear as buttons (bits 16-23)
     if (lx < -16000) b |= 1ull << 16;
     if (ly > 16000) b |= 1ull << 17;
@@ -1498,7 +1502,10 @@ static void fill_state(Cpu *c) {
     if (ry < -16000) b |= 1ull << 23;
     *(uint64_t *)(s + 8) = b;
     static uint64_t last_b;
-    if (b != last_b && getenv("SAVAGEWIND_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, (unsigned long long)c->x[30]);
+    if (b != last_b && (getenv("SAVAGEWIND_INPUT") || benchmark_on()))
+        LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx) script %#llx auto %#llx menu %d\n", id,
+            (unsigned long long)b, (long long)sampling, (unsigned long long)c->x[30],
+            (unsigned long long)script_buttons, (unsigned long long)auto_b, (int)menu);
     last_b = b;
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;

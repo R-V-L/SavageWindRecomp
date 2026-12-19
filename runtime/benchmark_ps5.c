@@ -266,8 +266,7 @@ bool benchmark_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, i
         break;
     case B_TITLE: {  // A for 150 ms once a second: the title's prompt, then Continue; B for the DLC page
         uint64_t t = now - g_state_t;
-        if (g_settings.auto_continue) *buttons = 0;  // (Start at Continue drives the title itself)
-        else if (framepace_dlc_ui()) *buttons = t % (1200 * S / 1000) < (125 * S / 1000) ? 2 : 0;
+        if (framepace_dlc_ui()) *buttons = t % (1200 * S / 1000) < (125 * S / 1000) ? 2 : 0;
         else *buttons = t % S < S * 15 / 100 ? 1 : 0;
         if (loading) { set_state(B_LOADING, now); break; }
         if (!title) {

@@ -399,6 +399,11 @@ static void pick_device(void) {
 #if defined(__linux__) || defined(__PROSPERO__)
     if (g_vk.props.vendorID == 0x1002) lean_default = false;
 #endif
+#ifdef __PROSPERO__
+    // PS5: view-format lists keep DCC on colour targets (measured -0.7 ms GPU and about -6 W in game); A/B with
+    // vk_lean_usage = 0 in savagewind.ini.
+    lean_default = true;
+#endif
 #ifdef _WIN32
     // Intel's last Windows drivers for its older integrated GPUs (API 1.3.215: UHD 620, UHD 10th gen) read 0x298 in
     // vkCmdBeginRendering at a 192x192 R16 terrain target (#596, #622). Off there as a likely cause, not a confirmed one.

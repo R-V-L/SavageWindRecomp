@@ -82,6 +82,8 @@ Settings g_settings = {
     .package_read_broker = true,
     .package_read_cache = false,  // (A/B: off by default after cache-on/off startup runs showed no gain)
     .vk_lean_usage = -1,
+    .vk_cpu_opts = -1,
+    .vk_stage_reuse = -1,
     .fast_start = true,
     .fast_exefs = true,
     .hd_ui = true,
@@ -913,6 +915,8 @@ void settings_load(void) {
         else if (!strcmp(key, "fg_split_submits")) g_settings.fg_split_submits = atoi(val) != 0;
         else if (!strcmp(key, "render_profile")) g_settings.render_profile = atoi(val) != 0;
         else if (!strcmp(key, "vk_lean_usage")) g_settings.vk_lean_usage = atoi(val) ? 1 : 0;
+        else if (!strcmp(key, "vk_cpu_opts")) g_settings.vk_cpu_opts = atoi(val);
+        else if (!strcmp(key, "vk_stage_reuse")) g_settings.vk_stage_reuse = atoi(val);
         else if (!strcmp(key, "gpu_prof_route")) g_settings.gpu_prof_route = atoi(val);
         else if (!strcmp(key, "vk_recorder")) g_settings.vk_recorder = atoi(val) != 0;
         else if (!strcmp(key, "log_sync")) g_settings.log_sync = atoi(val) != 0;
@@ -1310,6 +1314,8 @@ static void settings_write(FILE *f) {
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     if (g_settings.render_profile) fprintf(f, "render_profile = 1\n");  // (diagnostics: kept only while on)
     if (g_settings.vk_lean_usage >= 0) fprintf(f, "vk_lean_usage = %d\n", g_settings.vk_lean_usage);
+    if (g_settings.vk_cpu_opts >= 0) fprintf(f, "vk_cpu_opts = %d\n", g_settings.vk_cpu_opts);
+    if (g_settings.vk_stage_reuse >= 0) fprintf(f, "vk_stage_reuse = %d\n", g_settings.vk_stage_reuse);
     if (g_settings.gpu_prof_route > 0) fprintf(f, "gpu_prof_route = %d\n", g_settings.gpu_prof_route);
     if (g_settings.vk_recorder != VK_RECORDER_DEFAULT)  // (written only when it differs from the platform's default)
         fprintf(f, "vk_recorder = %d\n", g_settings.vk_recorder ? 1 : 0);

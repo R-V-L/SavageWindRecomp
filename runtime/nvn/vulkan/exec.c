@@ -3191,12 +3191,11 @@ static void stage_cpu_publish(int mask) {
 
 static __attribute__((noinline)) int stage_cpu_opts_init(void) {
     const char *e = getenv("SAVAGEWIND_VK_CPU_OPTS");
-    int opts = e ? (int)(strtoul(e, NULL, 0) & CPU_OPTS_VALID) : CPU_OPTS_DEFAULT;
+    int opts = e ? (int)(strtoul(e, NULL, 0) & CPU_OPTS_VALID)
+                 : g_settings.vk_cpu_opts >= 0 ? (g_settings.vk_cpu_opts & CPU_OPTS_VALID) : CPU_OPTS_DEFAULT;
     const char *r = getenv("SAVAGEWIND_VK_STAGE_REUSE");
-    if (r) {
-        int m = atoi(r);
-        opts = (opts & ~CPU_OPTS_REUSE) | (m < 0 || m > 2 ? 0 : m);
-    }
+    int m = r ? atoi(r) : g_settings.vk_stage_reuse >= 0 ? g_settings.vk_stage_reuse : -1;
+    if (m >= 0) opts = (opts & ~CPU_OPTS_REUSE) | (m > 2 ? 0 : m);
     if ((opts & CPU_OPTS_REUSE) == CPU_OPTS_REUSE) opts &= ~CPU_OPTS_REUSE;
     int unset = -1;
     if (atomic_compare_exchange_strong_explicit(&stage_cpu_options, &unset, opts,
