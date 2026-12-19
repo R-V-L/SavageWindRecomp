@@ -1766,3 +1766,25 @@ removed, temporary `ps5vkctl`/`klogsrv` payload slots and `/data/ps5vkctl.log` r
 Open: the earlier view-format-list corruption was observed on an older RADV build (`.39`); current Mesa 26.2.0 passed
 the benchmark-route captures, but wider scene coverage remains advisable before changing public release notes beyond
 the opt-out switch. PR #153 (NaN-aware min/max/saturate) was not included here.
+
+## 2026-12-19 — View-format lists/DCC default reverted to off on PS5 (`f3488f5`, `64923ea3…`)
+
+The 4K A/B above gave a real GPU-frame reduction (10.75→10.29 ms, -4.2%) but only -1.6 W total rails / -1.05 W GPU
+rail, about 1% of the ~150 W rails total and close to thermal/run variation; at the 60 fps cap it changed neither
+frame time (16.966 ms) nor on-time/hitch results. Against the earlier PS5 RADV ground-speckle and rainbow-foliage
+record for view-format lists (the reason `ps5-v0.2.1` disabled them), that did not justify default-on visual risk.
+
+`runtime/nvn/vulkan/device.c` now leaves view-format lists off on PS5 again (`[vk] view format lists off`), still
+opt-in through `vk_lean_usage = 1` in `savagewind.ini` or `SAVAGEWIND_VK_LEAN_USAGE=1`; the benchmark telemetry,
+scripted title-input fix, diagnostics, and A/B evidence are kept. Built from `f3488f5` with
+`PS5_GAMECODE=console bash ps5/tools/build-game.sh`; deployed `/data/homebrew/PPSA90212/eboot.bin`
+`64923ea37fb3a0cb89eb3bc62b080507508aabe20ac5e404c73b881d7933ac5e` (143,810,605 B) and `storagebroker.elf`
+`61ba83fa…` (156,536 B) verified on console. The runtime change forced one game-code cache rebuild (326.770 s; title
+ready 329.6 s; shader precompile skipped) and the 60 s benchmark route then verified clean:
+`frames 3536: frame ms mean 16.966 p95 17.027 p99 17.062; 100.0% on time; 0 hitches`, GPU 10.79 ms mean / 11.24 ms
+p95, render 10.39 ms, rails 151.3 W / GPU rail 63.7 W (`ps5/evidence/opt/bench-final-dcc-off.txt`).
+`tools/test_ps5_triage.sh` and `python3 tools/i18n_check.py` passed.
+
+Console restored again: original `savagewind.ini` byte-for-byte (`perf_overlay = full`, `start_at_continue = 0`),
+`benchmark.txt`, `benchmark/`, test shots, `/data/ps5vkctl.log`, and temporary `ps5vkctl`/`klogsrv` slots and
+listeners removed; user `local/lpz_framegen-4` and `local/capturesps5` slots kept; `save/` and `import/` untouched.

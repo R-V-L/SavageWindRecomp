@@ -63,7 +63,7 @@ with a PS5 A/B receipt. No PR is assumed beneficial on the PS5 until measured th
 
 | PR | Change | Notes for PS5 | When |
 |---|---|---|---|
-| #154 | Render-target view-format lists, keeps DCC on AMD | Done on PS5 in `61c1c48`: default on after 4K benchmark A/B (GPU 10.75→10.29 ms, rails 152.8→151.2 W; `vk_lean_usage = 0` turns it off). | M6 |
+| #154 | Render-target view-format lists, keeps DCC on AMD | Integrated-GPU default. PS5 keeps them off: the 4K A/B measured 10.75→10.29 ms GPU and 152.8→151.2 W rails, but against prior PS5 ground/foliage corruption; `vk_lean_usage = 1` opts in. | M6 |
 | #155 | Image barriers between passes instead of a full barrier | Avoids a per-pass L2 flush on RADV. Overlaps #189 in `runtime/nvn/vulkan/exec.c`. | M6 |
 | #153 | NaN-aware min/max/saturate, ~18 % fewer shader instructions | Measured on Radeon 660M/RADV; compatible with #154/#155. Changes shader translation, so shader caches (D6) are invalidated. | M6 |
 | #189 | Recorder thread for driver calls, barrier before the window pass | Changes submission/present order: re-check VideoOut/VRR pacing (D4, M7). Overlaps #155, #128, #111, #83. | M6, after #155 |
