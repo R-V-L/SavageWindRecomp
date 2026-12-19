@@ -20,14 +20,14 @@
 #include "../prof.h"
 #include "../rt.h"
 
-// libkernel_sys exports (no public header carries these PS5-only entry points).
+// Sensor entry points exported by the title's libkernel (no public header carries them). Fan duty is only in
+// libkernel_sys, whose imports are null in a title, so it is not called here.
 extern int sceKernelGetCpuTemperature(int *celsius);
 extern int sceKernelGetSocSensorTemperature(int channel, int *celsius);
 extern int sceKernelGetCpuUsage(void *threads, int32_t *size);
 extern int sceKernelGetThreadName(uint32_t id, char *name);
 extern int sceKernelGetSocClock(uint32_t *domains);
 extern int sceKernelGetSocPowerConsumption(void *out);
-extern int sceKernelGetCurrentFanDuty(uint16_t *duty, uint64_t *chassis);
 extern int sceKernelGetCpuCoreClock(int *mhz);
 extern long sceKernelGetCpuFrequency(void);
 
@@ -253,10 +253,6 @@ static void sample_hardware(void) {
     cpu_t = clamp_temp(cpu_t);
     soc_t = clamp_temp(soc_t);
 
-    uint16_t duty = 0xFFFF;
-    uint64_t chassis = 0;
-    bool have_fan = sceKernelGetCurrentFanDuty(&duty, &chassis) == 0 && duty <= 1024;
-
     uint32_t clocks[26];
     memset(clocks, 0, sizeof clocks);
     bool have_clocks = sceKernelGetSocClock(clocks) == 0;
@@ -294,7 +290,6 @@ static void sample_hardware(void) {
     init_locked();
     if (cpu_t > 0) g_machine.cpu_temp_c = (float)cpu_t;
     if (soc_t > 0) g_extra.soc_temp_c = (float)soc_t;
-    if (have_fan) g_extra.fan_pct = (float)duty * 100.0f / 1024.0f;
     if (gfxclk > 0) g_machine.gpu_clock_mhz = (float)gfxclk;
     if (cpu_mhz > 0) g_extra.cpu_clock_mhz = cpu_mhz;
     if (have_power) {
