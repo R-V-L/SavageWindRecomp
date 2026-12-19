@@ -62,6 +62,8 @@ int main(void) {
     assert(g_settings.quick_sort);
     assert(g_settings.camera_keep_stealth);
     assert(g_settings.dpad_move);
+    // Default is original glyph reconstruction; Open Sans is opt-in via sharp_text_font = 1.
+    assert(!g_settings.sharp_text_font);
 
     unlink(path);
     puts("ps5 settings triage test passed");

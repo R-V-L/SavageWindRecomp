@@ -85,7 +85,7 @@ Settings g_settings = {
     .fast_exefs = true,
     .hd_ui = true,
     .sharp_text = true,
-    .sharp_text_font = true,
+    .sharp_text_font = false,  // (PS5: original glyph reconstruction default; 1 fits bundled Open Sans)
     .vk_recorder = VK_RECORDER_DEFAULT,
 #ifdef __PROSPERO__
     .home_art = true,

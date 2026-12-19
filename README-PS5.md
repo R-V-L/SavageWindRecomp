@@ -52,9 +52,9 @@ stutter the first time an effect appears, but that effect is skipped until its s
 picture the game draws only once, such as a save file's screenshot, can come out incomplete. Set `async_shaders = 0` (or
 Video > Asynchronous shaders) to wait for every shader instead.
 
-Sharp game text uses the bundled Open Sans font (SIL Open Font License 1.1) for Latin glyphs, retaining the normal
-reconstruction for glyphs the font does not contain. Set `sharp_text_font = 0` in `savagewind.ini` and restart to
-use only the normal reconstruction; `sharp_text_font = 1` enables the bundled font.
+Sharp game text reconstructs the game's original bitmap glyphs at 4K. If you prefer the bundled Open Sans font (SIL Open
+Font License 1.1) for Latin glyphs, set `sharp_text_font = 1` in `savagewind.ini` and restart; glyphs the font does not
+contain retain the reconstruction. Set `sharp_text = 0` and restart to keep the untouched original bitmap glyphs.
 
 On DualSense, Minus (the map) defaults to a touchpad click. Create is reserved by the PS5 system and cannot be
 bound; an old Create binding falls back to its default. Changing Confirm in Controls updates the action prompts

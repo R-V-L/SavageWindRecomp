@@ -942,10 +942,11 @@ Crash fix (done on .41):
   reported 13 descriptors at start; browsing the pictures was checked after the fix.
 
 Text (done on .41):
-- Sharp Latin text (`7ac1f66`) defaults to bundled Open Sans, fitted per sheet with cell guards; unsupported glyphs
+- Sharp Latin text (`7ac1f66`) supports bundled Open Sans, fitted per sheet with cell guards; unsupported glyphs
   retain the original reconstruction. Normal uses 0.94 and Caption 0.91 scale, with at most a 1 px baseline shift;
   bold item names have wider letter spacing. The user checked the title menu, Take/label, inventory and map text and found it
-  good. `sharp_text_font = 0` restores reconstruction-only text. Open: dialogue font check.
+  good. On 2026-12-18 PS5 switched the default back to reconstruction-only text (`sharp_text_font = 0`), keeping
+  `sharp_text_font = 1` as the bundled-font opt-in. Open: dialogue font check.
 
 ### After M11 (optional) — Community texture packs
 High-resolution texture packs dropped into the existing overlay folder (`runtime/services/fs.c`); never shipped by
