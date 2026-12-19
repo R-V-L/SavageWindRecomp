@@ -195,8 +195,11 @@ int sb_get_video_mode(struct sb_client *c, int *mode)
 }
 int sb_sensors(struct sb_client *c, uint32_t pid, struct sb_sensors *sample)
 {
+    int rc;
     if (!c || !sample) return -EINVAL;
     if (c->server_version < 11) return -EPROTONOSUPPORT;
-    return request(c, SB_SENSORS, NULL, sample, (uint32_t)sizeof(*sample), pid, NULL);
+    rc = request(c, SB_SENSORS, NULL, sample, (uint32_t)sizeof(*sample), pid, NULL);
+    if (rc < 0) return rc;
+    return rc == (int)sizeof(*sample) ? 0 : -EPROTO;
 }
 int sb_quit(struct sb_client *c) { return request(c, SB_QUIT, NULL, NULL, 0, 0, NULL); }
