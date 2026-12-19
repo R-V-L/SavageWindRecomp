@@ -479,7 +479,7 @@ bool glyphs_sharp_text(uint64_t addr, uint64_t pool_lo, uint64_t pool_hi, uint32
     bool candidate = false;
     for (size_t j = 0; j < font_text_sheet_count; j++)
         if (text_sheets[j].w == w && text_sheets[j].h == h && text_sheets[j].format == format) { candidate = true; break; }
-    if (!candidate && !log_upload) return false;
+    if (!candidate) return false;
     uint64_t bytes = format == FMT_BC4 ? (uint64_t)((w + 3) / 4) * ((h + 3) / 4) * 8 : (uint64_t)w * h;
     if (addr < pool_lo || addr > pool_hi || bytes > pool_hi - addr) return false;
     uint64_t hash = fnv1a((const uint8_t *)(uintptr_t)addr, bytes);

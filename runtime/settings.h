@@ -366,7 +366,7 @@ typedef struct {
     bool log_sync;       // PS5 klog A/B: write on the calling thread instead of the logger
     bool package_read_coalesce; // PS5: one aligned file read per verified package request (A/B: ini 0)
     bool package_read_broker;   // PS5: package reads >= 256 KiB through the root storage broker (A/B: ini 0)
-    bool package_read_cache;    // PS5: reuse recently verified 16 KiB package blocks across adjacent reads (A/B: ini 0)
+    bool package_read_cache;    // PS5: reuse recently verified 16 KiB package blocks across adjacent reads (off by default; ini 1 enables)
     bool fast_start;            // PS5: the start-up RomFS open kept, overlapping ExeFS/loader/window (A/B: ini 0)
     bool fast_exefs;            // PS5: the start-up ExeFS open processes only the ExeFS partition (A/B: ini 0)
 #ifdef GAMECODE_CONSOLE

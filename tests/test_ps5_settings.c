@@ -64,6 +64,8 @@ int main(void) {
     assert(g_settings.dpad_move);
     // Default is original glyph reconstruction; Open Sans is opt-in via sharp_text_font = 1.
     assert(!g_settings.sharp_text_font);
+    // The verified-block cache showed no gain in console A/B runs; opt-in via package_read_cache = 1.
+    assert(!g_settings.package_read_cache);
 
     unlink(path);
     puts("ps5 settings triage test passed");

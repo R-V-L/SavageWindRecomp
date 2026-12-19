@@ -48,6 +48,11 @@ static bool nonblocking(ControlSocket s) {
     return s < FD_SETSIZE && flags >= 0 && fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 #endif
+#ifdef _WIN32
+static int socket_error(void) { return WSAGetLastError(); }
+#else
+static int socket_error(void) { return errno; }
+#endif
 
 typedef struct { char *s; size_t len, cap; bool bad; } Json;
 struct ControlReply { Json data; Json lines; char *copy; char *error; bool failed, exit_after; };
@@ -815,6 +820,8 @@ static bool listen_on(unsigned value) {
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) { LOG("[control] Winsock initialization failed\n"); return false; }
 #endif
     listener = socket(AF_INET, SOCK_STREAM, 0);
+    int stage = 0, error = 0;
+    if (listener == BAD_SOCKET) { stage = 1; error = socket_error(); }
     struct sockaddr_in address = {0};
     address.sin_family = AF_INET;
 #ifdef __PROSPERO__
@@ -823,17 +830,28 @@ static bool listen_on(unsigned value) {
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 #endif
     address.sin_port = htons((uint16_t)value);
-    bool ready = listener != BAD_SOCKET && nonblocking(listener);
+    bool ready = listener != BAD_SOCKET;
+    if (ready && !nonblocking(listener)) { stage = 2; error = socket_error(); ready = false; }
     int on = 1;
 #ifdef _WIN32
     // (no other program may bind the same port and take the connections meant for the game)
-    if (ready) ready = setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on) == 0;
+    if (ready && setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on)) {
+        stage = 3; error = socket_error(); ready = false;
+    }
 #else
-    if (ready) ready = setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) == 0;
+    if (ready && setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on)) {
+        stage = 3; error = socket_error(); ready = false;
+    }
 #endif
-    if (!ready || bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, MAX_CLIENTS)) {
-        LOG("[control] cannot listen on %s:%u\n",
-            address.sin_addr.s_addr == htonl(INADDR_ANY) ? "0.0.0.0" : "127.0.0.1", value);
+    if (ready && bind(listener, (struct sockaddr *)&address, sizeof address)) {
+        stage = 4; error = socket_error(); ready = false;
+    }
+    if (ready && listen(listener, MAX_CLIENTS)) { stage = 5; error = socket_error(); ready = false; }
+    if (!ready) {
+        static const char *const where[] = {"unknown", "socket", "nonblocking", "setsockopt", "bind", "listen"};
+        LOG("[control] cannot listen on %s:%u at %s (error %d)\n",
+            address.sin_addr.s_addr == htonl(INADDR_ANY) ? "0.0.0.0" : "127.0.0.1", value,
+            where[stage], error);
         if (listener != BAD_SOCKET) close_socket(listener);
         listener = BAD_SOCKET;
 #ifdef _WIN32

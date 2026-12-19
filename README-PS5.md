@@ -15,7 +15,7 @@ The PS5 title reads your own Switch game packages and keys on your console, decr
 2. Start elfldr (loopback port 9021). The title starts its bundled storage helper automatically when needed; loading
    the release's `storagebroker.elf` by hand still works. The helper serves storage over loopback port 9142.
 3. Put your own base package, 1.9.0 update, optional DLC, `prod.keys`, and, if needed, `title.keys` in `/data/savagewind/import/`. Keep these inputs there: the title reads them on subsequent starts too.
-4. Start Savage Wind from the PS5 home screen. The first start builds game code on the console, prepares shaders and generates home art and UI data. A progress screen shows the work. Allow roughly 11 minutes; time varies. Later starts are roughly 20 seconds with a warm cache.
+4. Start Savage Wind from the PS5 home screen. The first start builds game code on the console, prepares shaders and generates home art and UI data. A progress screen shows the work. Allow roughly 11 minutes; time varies. Later starts are typically about 13–20 seconds with a warm cache.
 
 The console generator keeps frequently used guest registers and flags in local variables by default, as the Alpha 5
 desktop generator does. Updating the generator or its runtime headers invalidates the affected game-code cache, so the
@@ -46,6 +46,11 @@ unbreakable equipment, infinite arrows and infinite stamina.
 The PS5 title uses the game's own Options screen (there is no F1 overlay). Desktop overlay-only features, including
 Discord Rich Presence, achievements and their notifications, mods and bookmarks, are not part of this build; their
 overlay tabs are absent and unsupported option rows are hidden. Save-profile conversion is also desktop-only.
+
+The Video page's **Performance overlay** row (or **F10** on a keyboard) cycles Off, FPS and Full, and the choice is saved
+as `perf_overlay` in `savagewind.ini`. FPS shows frame rate and frame time; Full adds a recent frame-time graph and the
+console's CPU/SoC temperatures, CPU/GPU clocks, fan duty, power rails and CPU load, sampled by the storage helper. A
+reading shows `--` when the helper or sensor is unavailable.
 
 Asynchronous shaders are on by default on PS5: the game doesn't pause while a new shader compiles, so there is no
 stutter the first time an effect appears, but that effect is skipped until its shader is ready (it pops in late) and a
