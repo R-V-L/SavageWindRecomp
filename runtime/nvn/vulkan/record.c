@@ -285,7 +285,7 @@ void rec_init(void) {
     {
         const char *sp = getenv("SAVAGEWIND_VK_RECORDER_SPIN");
         long us = sp ? atol(sp) : 60;
-        if (!sp && !plat_spin_default()) us = 0;
+        if (!sp && !settings_spin_waits()) us = 0;
         spin_ns = us > 0 ? (uint64_t)us * 1000 : 0;
     }
     // Where R sleeps at once (no spin: fewer than 6 logical processors), each publish of 4 KB woke it, a syscall on T

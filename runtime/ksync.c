@@ -2,6 +2,7 @@
 #include "ksync.h"
 
 #include "platform.h"
+#include "settings.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -69,7 +70,7 @@ static void ksync_setup(void) {
     long us = 20;
     if (getenv("SAVAGEWIND_KSYNC_SPIN")) us = atol(getenv("SAVAGEWIND_KSYNC_SPIN"));
     bool asked = getenv("SAVAGEWIND_KSYNC_SPIN") != NULL;
-    g_spin_ns = us <= 0 || (!asked && !plat_spin_default()) || plat_cpu_count() < 6 ? 0 : (uint64_t)us * 1000;
+    g_spin_ns = us <= 0 || (!asked && !settings_spin_waits()) || plat_cpu_count() < 6 ? 0 : (uint64_t)us * 1000;
     __atomic_store_n(&g_mode, mode, __ATOMIC_RELEASE);
 }
 static inline int mode(void) {

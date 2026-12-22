@@ -116,8 +116,12 @@ int plat_core_count(void);      // physical cores among them (0: not known on th
 // working threads' SMT siblings. On the Steam Deck (4 cores, 8 threads, 15 W for CPU and GPU together) the two spins
 // were 16% of the process's CPU time and gave no frame rate: 75.2-75.7 fps with them, 75.2-75.5 without.
 static inline bool plat_spin_default(void) {
+#ifdef __PROSPERO__
+    return false;  // (the PS5's 8 cores / 13 logical CPUs: SMT siblings and no placement; spinning only burns power)
+#else
     int cores = plat_core_count();
     return plat_cpu_count() >= 6 && !(cores > 0 && cores <= 4);
+#endif
 }
 void plat_cpu_placement(void);  // (game start) one logical processor per core where plat_one_per_core_default says
 // Whether the game runs on one logical processor per core when SAVAGEWIND_ONE_PER_CORE doesn't say (cores: physical

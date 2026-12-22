@@ -42,7 +42,8 @@ int main(void) {
           "quick_drop = 1\n"
           "quick_sort = 1\n"
           "camera_keep_stealth = 1\n"
-          "dpad_move = 1\n",
+          "dpad_move = 1\n"
+          "spin_waits = 1\n",
           out);
     assert(fclose(out) == 0);
     assert(setenv("SAVAGEWIND_SETTINGS", path, 1) == 0);
@@ -62,6 +63,7 @@ int main(void) {
     assert(g_settings.quick_sort);
     assert(g_settings.camera_keep_stealth);
     assert(g_settings.dpad_move);
+    assert(g_settings.spin_waits == 1 && settings_spin_waits());  // (platform default is off; ini can override)
     // Default is original glyph reconstruction; Open Sans is opt-in via sharp_text_font = 1.
     assert(!g_settings.sharp_text_font);
     // The verified-block cache showed no gain in console A/B runs; opt-in via package_read_cache = 1.

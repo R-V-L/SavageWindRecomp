@@ -11,6 +11,7 @@
 #include "hle.h"
 #include "input_bind.h"
 #include "paths.h"
+#include "platform.h"
 #include "language.h"
 #include "handheld.h"
 #ifdef __PROSPERO__
@@ -27,6 +28,10 @@ bool fsr3_upscaler_enabled(void);  // (nvn/output_scale.c: SAVAGEWIND_FSR3=0 hid
 const char *settings_file(void) {
     const char *e = getenv("SAVAGEWIND_SETTINGS");
     return e && *e ? e : "savagewind.ini";
+}
+
+bool settings_spin_waits(void) {
+    return g_settings.spin_waits >= 0 ? g_settings.spin_waits != 0 : plat_spin_default();
 }
 
 Settings g_settings = {
@@ -98,6 +103,7 @@ Settings g_settings = {
     .sharp_text = true,
     .sharp_text_font = false,  // (PS5: original glyph reconstruction default; 1 fits bundled Open Sans)
     .vk_recorder = VK_RECORDER_DEFAULT,
+    .spin_waits = -1,
 #ifdef __PROSPERO__
     .home_art = true,
     .hdr = HDR_OFF,
@@ -1019,6 +1025,7 @@ void settings_load(void) {
         else if (!strcmp(key, "vk_stage_reuse")) g_settings.vk_stage_reuse = atoi(val);
         else if (!strcmp(key, "gpu_prof_route")) g_settings.gpu_prof_route = atoi(val);
         else if (!strcmp(key, "vk_recorder")) g_settings.vk_recorder = atoi(val) != 0;
+        else if (!strcmp(key, "spin_waits")) g_settings.spin_waits = atoi(val) != 0;
         else if (!strcmp(key, "log_sync")) g_settings.log_sync = atoi(val) != 0;
         else if (!strcmp(key, "package_read_coalesce")) g_settings.package_read_coalesce = atoi(val) != 0;
         else if (!strcmp(key, "package_read_broker")) g_settings.package_read_broker = atoi(val) != 0;
@@ -1458,6 +1465,7 @@ static void settings_write(FILE *f) {
     if (g_settings.gpu_prof_route > 0) fprintf(f, "gpu_prof_route = %d\n", g_settings.gpu_prof_route);
     if (g_settings.vk_recorder != VK_RECORDER_DEFAULT)  // (written only when it differs from the platform's default)
         fprintf(f, "vk_recorder = %d\n", g_settings.vk_recorder ? 1 : 0);
+    if (g_settings.spin_waits >= 0) fprintf(f, "spin_waits = %d\n", g_settings.spin_waits ? 1 : 0);
     if (g_settings.log_sync) fprintf(f, "log_sync = 1\n");
     fprintf(f, "camera_keep_stealth = %d\n", g_settings.camera_keep_stealth);
     bind_settings_save(f);

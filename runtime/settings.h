@@ -408,6 +408,7 @@ typedef struct {
     int vk_stage_reuse;  // (diagnostics) fragment descriptor-set reuse mode: -1 off, 0 off, 1/2 cache modes; ini only
     int gpu_prof_route;  // (diagnostics) benchmark route second for one per-pass GPU timestamp capture; ini only
     bool vk_recorder;    // (A/B) Vulkan calls on a recorder thread of their own (vulkan/record.h, upstream PR #189); ini only
+    int spin_waits;      // (A/B) waiters spin before sleeping (ksync.c, record.c, mvec.c): -1 platform default (off on PS5), 0 off, 1 on; ini only
     bool log_sync;       // PS5 klog A/B: write on the calling thread instead of the logger
     bool package_read_coalesce; // PS5: one aligned file read per verified package request (A/B: ini 0)
     bool package_read_broker;   // PS5: package reads >= 256 KiB through the root storage broker (A/B: ini 0)
@@ -502,6 +503,7 @@ enum { ACH_POPUP_CLASSIC, ACH_POPUP_STEAM, ACH_POPUP_PLAYSTATION, ACH_POPUP_XBOX
 extern const char *const g_ach_popup_keys[ACH_POPUP_COUNT];
 
 extern Settings g_settings;
+bool settings_spin_waits(void);  // spin_waits setting, or plat_spin_default() when unset
 
 static inline bool settings_quick_replace(void) {
     return g_settings.quick_replace_chests || g_settings.quick_replace_ground;

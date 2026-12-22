@@ -414,6 +414,7 @@ static void q_init(void) {
     res = calloc(RES, sizeof *res);
     if (!mq || !res) FATAL("[mvec] out of memory\n");
     if (getenv("SAVAGEWIND_MVEC_SPIN")) q_spin_ns = (uint64_t)atol(getenv("SAVAGEWIND_MVEC_SPIN")) * 1000;
+    else q_spin_ns = settings_spin_waits() ? 200000 : 0;
     const char *e = getenv("SAVAGEWIND_MVEC_THREAD");
     threaded = 0;
     if (e ? atoi(e) != 0 : plat_cpu_count() >= 6) {
