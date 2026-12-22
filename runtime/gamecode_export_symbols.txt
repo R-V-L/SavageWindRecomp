@@ -1,5 +1,6 @@
 # Runtime symbols referenced by generated PS5 game code, including compiler-emitted helpers.
 fnprof_hit
+g_fnhook
 g_fnprof
 hle_longjmp
 memset
