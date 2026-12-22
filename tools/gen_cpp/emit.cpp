@@ -189,7 +189,7 @@ struct Emitter {
             }
         }
         if (own) {
-            static const std::regex fp_op(R"(c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\()");
+            static const std::regex fp_op(R"(c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_[v])\w*\()");
             size_t fp = 0, count = (end - entry) / 4;
             for (U a = entry; a < end; a += 4) {
                 auto ins = instruction(d.word(a), a);
