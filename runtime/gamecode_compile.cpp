@@ -102,7 +102,7 @@ static std::vector<std::string> arguments(const std::string &root, const std::st
         "-isysroot", root, "-isystem", root + "/include/c++/v1", "-isystem", root + "/include",
         "-I", root + "/runtime", "-internal-isystem", root + "/clang-include",
         "-internal-externc-isystem", root + "/include", "-internal-externc-isystem", root + "/include_common",
-        "-O1", "-Wno-return-type", "-Wno-unused-label", "-std=gnu11", "-ferror-limit", "19",
+        "-O2", "-Wno-return-type", "-Wno-unused-label", "-std=gnu11", "-ferror-limit", "19",
         "-fvisibility=hidden", "-femulated-tls", "-fgnuc-version=4.2.1", "-fdeclspec",
         "-fskip-odr-check-in-gmf", "-faddrsig", "-D__GCC_HAVE_DWARF2_CFI_ASM=1",
         "-x", "c", "/gamecode/" + name};
