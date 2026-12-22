@@ -5813,14 +5813,14 @@ int ui_run(void) {
 }
 
 // (game threads present while others submit; the window loop re-presents)
-void backend_present(NvnTexture *t) {
-#ifdef __PROSPERO__
-    startup_splash_join();
-#endif
-    backend_present_frame(t, 0);
-}
+void backend_present(NvnTexture *t) { backend_present_frame(t, 0); }
 // (frame: NVIDIA Reflex's id of the game's frame, reflex.c; 0: none)
 void backend_present_frame(NvnTexture *t, uint64_t frame) {
+#ifdef __PROSPERO__
+    // The async submission thread calls this directly (0.7.2: QOP_PRESENT, with the frame id) instead of
+    // backend_present: the start-up splash thread must still stop before the game's first present.
+    startup_splash_join();
+#endif
     gpu_lock();
     present_locked(t, frame);
     gpu_unlock();
