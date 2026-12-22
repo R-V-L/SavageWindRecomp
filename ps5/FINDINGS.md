@@ -1842,3 +1842,25 @@ temporary `klogsrv`/`ps5vkctl` local payload files and processes/listeners were 
 `savagewind.ini`, `save/`, `import/`, caches, and `local/lpz_framegen-4` / `local/capturesps5` payloads remain.
 The candidate package was built from this commit with `ps5/tools/package-public-release.sh --candidate`; old
 candidate ZIPs were removed, leaving only the new candidate in the local artifacts.
+
+### 2026-12-21 — power benchmark matrix
+
+On the fixed 0.7.2 build at 59.94 Hz (HDR token-only on, Full overlay, user settings otherwise unchanged), the
+60 s Great Plateau camera route was repeated with each upscaler mode and at 30 fps. Each run reached at least 0
+hitches; 60 fps runs held 59.9 fps / 88.9% on time and the 30 fps run held 30.0 fps / 100% on time:
+
+| Configuration | Internal | GPU ms | Rails total | GPU rail | Evidence (`ps5/evidence/opt/`) |
+|---|---|---:|---:|---:|---|
+| Upscaler off (native) | 3840x2160 | 10.61 | 157.7 W | 65.8 W | `bench-072-matrix-upscaler-off-native-60.txt` |
+| FSR 1 Ultra Quality | 2954x1662 | 9.39 / 9.46 | 144.8 / 147.1 W | 59.5 / 60.4 W | `bench-072-matrix-fsr1-ultra-60.txt`, `…-repeat.txt` |
+| FSR 1 Quality | 2560x1440 | 8.38 | 132.8 W | 53.2 W | `bench-072-matrix-fsr1-quality-60.txt` |
+| FSR 1 Performance | 1920x1080 | 7.12 | 113.9 W | 43.7 W | `bench-072-matrix-fsr1-performance-60.txt` |
+| FSR 1 Ultra Quality, 30 fps | 2954x1662 | 9.16 | 87.6 W | 33.5 W | `bench-072-matrix-fsr1-ultra-30.txt` |
+
+Render-thread time rose slightly with FSR 1 (10.33–10.40 ms versus 10.45 ms native) but was not limiting; guest time
+stayed 35.4–39.8 ms and CPU load fell from ~29% to ~18% at 30 fps. Resolution and frame-rate steps clearly dominate
+run-to-run variation, though exact watts vary with temperature/route (the two Ultra repeats differed by 2.3 W, and the
+earlier Ultra run recorded 136.3 W / 8.97 ms GPU; SoC/CPU temperatures moved 53–57 °C / 63–70 °C with fan fixed at
+23%). The user's `savagewind.ini` was restored byte-for-byte (`439abb…`), the benchmark marker/directory, temporary
+`ps5vkctl` payload files/listener and log were removed, and `local/lpz_framegen-4`, `local/capturesps5`, `save/`,
+`import/`, caches and user settings remain.

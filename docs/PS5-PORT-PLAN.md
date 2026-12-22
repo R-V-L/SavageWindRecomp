@@ -968,7 +968,10 @@ the game. Moving `startup_splash_join()` into `backend_present_frame()` restores
 contention/flicker. Console eboot `5736a39b…` (144,350,157 bytes); one-time on-console game-code generation 712.6 s
 with 1,097 object-cache hits, warm load 4.19 s / title ~13.5 s. Benchmark evidence:
 `ps5/evidence/opt/bench-072-fix1-hdr-on-60hz.txt` and `bench-072-fix2-user-settings.txt`; details and caveats in
-`ps5/FINDINGS.md`.
+`ps5/FINDINGS.md`. A follow-up power matrix on the same build/display showed native 4K at 157.7 W / 10.61 ms GPU,
+FSR 1 Ultra Quality 2954x1662 at 144.8–147.1 W / 9.39–9.46 ms, Quality 2560x1440 at 132.8 W / 8.38 ms,
+Performance 1920x1080 at 113.9 W / 7.12 ms (all 59.9 fps, 0 hitches), and 30 fps Ultra at 87.6 W / 33.3 ms frames
+(0 hitches); evidence files `ps5/evidence/opt/bench-072-matrix-*.txt`.
 
 ## Risks
 
