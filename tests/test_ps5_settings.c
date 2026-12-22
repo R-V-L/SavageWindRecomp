@@ -48,6 +48,9 @@ int main(void) {
     assert(fclose(out) == 0);
     assert(setenv("SAVAGEWIND_SETTINGS", path, 1) == 0);
 
+    // Wait spins are off by default on PS5 (override with spin_waits = 1 below).
+    assert(g_settings.spin_waits == -1);
+    assert(!settings_spin_waits());
     settings_load();
 
     // The desktop-only keys are skipped on PS5.
