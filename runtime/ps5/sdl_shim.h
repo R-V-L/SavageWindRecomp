@@ -10,6 +10,13 @@ extern "C" {  // (the shared UI sources are C++)
 #endif
 typedef struct SDL_Window SDL_Window;
 
+// SDL's spinlock (the title's own threads): GCC's atomic test-and-set/clear, as SDL's SDL_LockSpinlock does.
+typedef int SDL_SpinLock;
+static inline void SDL_LockSpinlock(SDL_SpinLock *lock) {
+    while (__atomic_test_and_set((volatile void *)lock, __ATOMIC_ACQUIRE)) {}
+}
+static inline void SDL_UnlockSpinlock(SDL_SpinLock *lock) { __atomic_clear((volatile void *)lock, __ATOMIC_RELEASE); }
+
 #define SDL_VERSION_ATLEAST(x, y, z) ((x) < 3 || ((x) == 3 && ((y) < 4 || ((y) == 4 && (z) <= 0))))
 #define SDLCALL
 #define SDL_INIT_AUDIO 0x00000010u
@@ -30,6 +37,7 @@ bool SDL_SetAudioStreamGain(SDL_AudioStream *, float);
 int SDL_GetAudioStreamQueued(SDL_AudioStream *);
 bool SDL_PutAudioStreamData(SDL_AudioStream *, const void *, int);
 bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *);
+bool SDL_PauseAudioStreamDevice(SDL_AudioStream *);
 bool SDL_SetAudioStreamGetCallback(SDL_AudioStream *, SDL_AudioStreamCallback, void *);
 bool SDL_ClearAudioStream(SDL_AudioStream *);
 bool SDL_FlushAudioStream(SDL_AudioStream *);
@@ -79,6 +87,7 @@ typedef enum {
     SDL_SCANCODE_INSERT = 73, SDL_SCANCODE_HOME = 74, SDL_SCANCODE_PAGEUP = 75, SDL_SCANCODE_DELETE = 76,
     SDL_SCANCODE_END = 77, SDL_SCANCODE_PAGEDOWN = 78,
     SDL_SCANCODE_RIGHT = 79, SDL_SCANCODE_LEFT = 80, SDL_SCANCODE_DOWN = 81, SDL_SCANCODE_UP = 82,
+    SDL_SCANCODE_KP_MINUS = 86, SDL_SCANCODE_KP_PLUS = 87,
     SDL_SCANCODE_KP_ENTER = 88, SDL_SCANCODE_KP_1 = 89, SDL_SCANCODE_KP_2 = 90, SDL_SCANCODE_KP_3 = 91,
     SDL_SCANCODE_KP_4 = 92, SDL_SCANCODE_KP_5 = 93, SDL_SCANCODE_KP_6 = 94, SDL_SCANCODE_KP_7 = 95,
     SDL_SCANCODE_KP_8 = 96, SDL_SCANCODE_KP_9 = 97, SDL_SCANCODE_KP_0 = 98,
@@ -168,6 +177,7 @@ typedef uint64_t Uint64;
 typedef uint32_t SDL_DisplayID;
 typedef uint32_t SDL_PropertiesID;
 typedef uint64_t SDL_WindowFlags;
+typedef uint32_t SDL_InitFlags;
 #define SDL_INIT_VIDEO 0x00000020u
 #define SDL_INIT_GAMEPAD 0x00002000u
 #define SDL_WINDOW_FULLSCREEN 0x0000000000000001ull
@@ -201,6 +211,7 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
 SDL_DisplayID SDL_GetPrimaryDisplay(void);
 const SDL_DisplayMode *SDL_GetDesktopDisplayMode(SDL_DisplayID display);
 SDL_Window *SDL_CreateWindow(const char *title, int w, int h, SDL_WindowFlags flags);
+SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props);
 bool SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
 bool SDL_GetWindowSizeInPixels(SDL_Window *window, int *w, int *h);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window *window);
@@ -267,6 +278,7 @@ void ps5_input_poll(void);  // runtime/ps5/input.c: the devices' new records as 
 uint64_t SDL_GetTicksNS(void);
 void SDL_Delay(uint32_t ms);
 void SDL_DelayPrecise(uint64_t ns);
+void SDL_DelayNS(uint64_t ns);
 int SDL_GetNumLogicalCPUCores(void);
 int SDL_GetSystemRAM(void);
 void SDL_CPUPauseInstruction(void);

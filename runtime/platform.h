@@ -61,7 +61,7 @@ enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };
 int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
 // The processor time a thread has used so far, in ns, counted exactly (Windows: the thread's cycle count, not the
 // sampled times that miss threads running in short bursts); 0 where that is not available. For the log's [perf] lines.
-uint64_t plat_thread_cpu_ns(pthread_t th);
+uint64_t plat_thread_cpu_ns_of(pthread_t th);
 #ifdef __linux__
 // (opt tex_track, runtime/nvn/vulkan/textrack.c sets it) A write to a page it made read-only: the crash handler calls
 // it for SIGSEGV with SEGV_ACCERR, before rt_fault_watch; true: the page is writable again, the write is retried.

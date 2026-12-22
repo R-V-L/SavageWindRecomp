@@ -9,6 +9,7 @@
 #ifdef __PROSPERO__
 #include "../../paths.h"
 #include "../../storage_ps5.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -216,7 +217,13 @@ bool cache_pack_put(CachePack *p, uint64_t id, const void *data, size_t n) {
 uint64_t cache_pack_read_ahead(const char *dir) {
     char path[1200];
     snprintf(path, sizeof path, "%s/pack.bin", dir);
-#ifdef _WIN32
+#ifdef __PROSPERO__
+    struct stat st;
+    char host[1024];
+    uint64_t sz = 0;
+    if (!((rt_data_path(path, host, sizeof host) && stat(host, &st) == 0) || rt_storage_stat(path, &sz) == 0)) return 0;
+    File f = file_open(path);
+#elif defined(_WIN32)
     File f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
 #else

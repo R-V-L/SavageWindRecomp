@@ -11,6 +11,7 @@ bool fsr_api_has(int major) { (void)major; return false; }
 bool fsr_api_usable(int major) { (void)major; return false; }
 bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) { (void)d; (void)major; return false; }
 void fsr_api_destroy(void) {}
+void fsr_api_image_gone(VkImage image) { (void)image; }
 bool fsr4_available(void) { return false; }
 bool fsr3_api_wanted(void) { return false; }
 }

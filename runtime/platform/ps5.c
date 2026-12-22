@@ -301,6 +301,8 @@ void plat_sleep_until_ns(uint64_t t) {
 }
 void plat_wait_until_ns(uint64_t t) { plat_sleep_until_ns(t); }  // Absolute OS wait, no spin.
 
+int plat_core_count(void) { return 8; }  // (the PS5's 8 Zen 2 cores; the title affinity is 13 logical CPUs)
+void plat_thread_background(void) {}  // (no per-thread priority the title can set for background work)
 int plat_cpu_count(void) {
     uint64_t mask = 0;
     if (!scePthreadGetaffinity(pthread_self(), &mask)) {
@@ -322,6 +324,7 @@ uint64_t plat_thread_cpu_ns(void) {
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return 0;
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+uint64_t plat_thread_cpu_ns_of(pthread_t th) { (void)th; return 0; }  // (no per-thread clock on the PS5)
 void plat_init(void) {}
 bool plat_exe_path(char *buf, size_t size) { (void)buf; (void)size; return false; }
 void plat_exec(char *const argv[]) { (void)argv; fprintf(stderr, "PS5: exec is unavailable\n"); }

@@ -59,7 +59,7 @@ void plat_decommit(uint64_t addr, uint64_t size) {
     if (e > a) madvise((void *)(uintptr_t)a, e - a, MADV_DONTNEED);  // (private anonymous memory: freed, reads as zero)
 }
 
-uint64_t plat_thread_cpu_ns(pthread_t th) {
+uint64_t plat_thread_cpu_ns_of(pthread_t th) {
     clockid_t c;
     struct timespec ts;
     if (pthread_getcpuclockid(th, &c) || clock_gettime(c, &ts)) return 0;

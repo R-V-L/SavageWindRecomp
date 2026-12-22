@@ -340,6 +340,14 @@ bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream) {
     return true;
 }
 
+bool SDL_PauseAudioStreamDevice(SDL_AudioStream *stream) {
+    if (!stream) return false;
+    lock();
+    stream->resumed = false;
+    unlock();
+    return true;
+}
+
 bool SDL_SetAudioStreamGetCallback(SDL_AudioStream *stream, SDL_AudioStreamCallback callback, void *data) {
     if (!stream) return false;
     lock();

@@ -202,20 +202,6 @@ static uint64_t pair_shader(const Work *w, const Pair *pr) {
     return w->set->shaders[w->jobs[pr->cs >= 0 ? pr->cs : pr->fs >= 0 ? pr->fs : pr->vs].shader].hash;
 }
 
-// Memory: RADV takes up to ~1.3 GB to compile the largest fragment shaders (41 KB of Maxwell code), and a thread per
-// core on the largest at once went past 9.5 GB on a 14 GB laptop (Radeon 660M, 12 threads; at 7 GB the kernel killed
-// it). So each compile reserves an estimate from a budget (a quarter of the RAM; SAVAGEWIND_PRECOMPILE_MEM_MB) and a
-// thread takes the largest pair left when it fits, else the smallest: the large ones don't end up alone at the end.
-// glibc keeps what the driver frees in each thread's arena (7.1 GB at the end of a quarter of the shaders, 2.7 GB
-// trimmed after the large ones): malloc_trim after those.
-static int64_t pair_need_mb(const Work *w, const Pair *pr) {
-    uint32_t bytes = 0;
-    int ids[3] = {pr->vs, pr->fs, pr->cs};
-    for (int k = 0; k < 3; k++)
-        if (ids[k] >= 0 && w->set->shaders[w->jobs[ids[k]].shader].size > bytes) bytes = w->set->shaders[w->jobs[ids[k]].shader].size;
-    return 16 + bytes / 32;
-}
-
 // The budget. The PS5: the direct memory free now, less 1 GB left to the rest of the title - not a quarter of the
 // pool (3 GB of 12): on .41 (precompile-first2.klog) the workers then spent 31-40 s of every 5 s window waiting for
 // it at a title heap of only ~1.1 GB, and on the host 13 of the largest compiles at once took ~0.55 GB in all (RADV's

@@ -282,7 +282,7 @@ void plat_wait_until_ns(uint64_t t) {
 // (cycles into ns by the time stamp counter's rate, measured once over the first second from plat_init and kept: a
 // rate measured anew at each call would move a thread's total back and forth. 0 until then)
 static uint64_t g_cpu_tsc0, g_cpu_ns0;
-uint64_t plat_thread_cpu_ns(pthread_t th) {
+uint64_t plat_thread_cpu_ns_of(pthread_t th) {
     static _Atomic uint64_t ns_per_2_32_cycles;
     uint64_t rate = atomic_load_explicit(&ns_per_2_32_cycles, memory_order_relaxed);
     if (!rate) {

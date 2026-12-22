@@ -720,6 +720,7 @@ static void finish(const char *failure) {
 
 // Shared runtime hooks that use the desktop benchmark's names.
 bool bench_active(void) { return benchmark_on() && g_state != B_DONE; }
+bool bench_taps_a(void) { return false; }  // (the PS5 benchmark has no talk to tap through)
 void bench_frame(uint64_t frame) { (void)frame; }
 void bench_control_init(void) {}
 bool bench_drops_save(void) { return false; }

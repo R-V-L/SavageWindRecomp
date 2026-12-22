@@ -30,6 +30,7 @@ if [[ ! -f "$tree/src/.savagewind-patched" ]]; then
 fi
 PS5_PAYLOAD_SDK="$sdk" cmake -S "$tree/src" -B "$tree/build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$sdk/toolchain/prospero.cmake" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_C_FLAGS='-femulated-tls -fno-stack-protector' \
     -DCMAKE_CXX_FLAGS='-femulated-tls -fno-stack-protector' \
     -DNCNN_VULKAN=ON -DNCNN_OPENMP=OFF -DNCNN_INSTALL_SDK=OFF \

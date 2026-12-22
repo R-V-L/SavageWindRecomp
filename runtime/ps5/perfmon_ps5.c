@@ -110,6 +110,19 @@ void ps5_perfmon_extra(Ps5PerfExtra *out) {
     pthread_mutex_unlock(&g_lock);
 }
 
+void perfmon_sample_cost(float *all_ms, float *clock_ms) {
+    pthread_mutex_lock(&g_lock);
+    *all_ms = 0; *clock_ms = 0;  // (samples come from the helper thread; nothing blocks the presenting thread)
+    pthread_mutex_unlock(&g_lock);
+}
+
+void perfmon_set_vram_total(uint64_t mb) {
+    pthread_mutex_lock(&g_lock);
+    init_locked();
+    g_machine.vram_total_mb = (float)mb;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void perfmon_set_gpu_hint(const char *name) {
     if (!name || !*name) return;
     pthread_mutex_lock(&g_lock);

@@ -340,7 +340,7 @@ void kernel_frame_split(KFrameSplit *st, double frames, char *out, size_t size) 
     klock();
     for (KThread *t = g_threads; t && now.n < 160; t = t->anext)
         if (t->started && !t->finished) {
-            now.handle[now.n] = t->handle, now.cpu[now.n] = plat_thread_cpu_ns(t->host);
+            now.handle[now.n] = t->handle, now.cpu[now.n] = plat_thread_cpu_ns_of(t->host);
             now.wait[now.n++] = __atomic_load_n(&t->core_wait_ns, __ATOMIC_RELAXED);
         }
     kunlock();

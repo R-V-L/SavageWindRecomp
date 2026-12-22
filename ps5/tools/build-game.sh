@@ -97,7 +97,7 @@ export PS5_CFLAGS="-fexceptions -Iruntime -Iruntime/nvn -Iruntime/ps5/include -I
 -isystem $fonts/include -isystem $fonts/include/freetype2 \
 -I$mh -I$mh/framegen/include -I$ffx/sdk/include -I$ffx/sdk/include/FidelityFX/gpu \
 -I$ffx/sdk/src/components -I$ffx/sdk/src/shared -I$ffx/sdk/src/backends/shared -I$ffx/spirv \
--DSW_FSR3=1 -DROMFS_PACKAGE -DTRANSLATOR_ID=\"$translator_id\" -DSPIRV_ID=\"$spirv_id\" \
+-DSW_FSR3=1 -DSW_RUNTIME -DROMFS_PACKAGE -DTRANSLATOR_ID=\"$translator_id\" -DSPIRV_ID=\"$spirv_id\" \
 -DSB_BUNDLED_SHA256=\"$broker_sha\" -march=x86-64-v3 -Wno-format"
 console_sources=()
 title_name=game

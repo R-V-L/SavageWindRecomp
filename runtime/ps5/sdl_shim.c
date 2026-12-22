@@ -11,6 +11,8 @@ void ps5_sdl_error(const char *text) { atomic_store(&g_error, text); }
 const char *SDL_GetError(void) { return atomic_load(&g_error); }
 
 uint64_t SDL_GetTicks(void) { return plat_now_ns() / 1000000ull; }
+SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props) { (void)props; return NULL; }  // (the PS5 makes its one window directly)
+void SDL_DelayNS(uint64_t ns) { if (ns) plat_sleep_until_ns(plat_now_ns() + ns); }
 const char *SDL_GetHint(const char *name) { (void)name; return ""; }
 bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriority priority) {
     (void)name; (void)value; (void)priority;
