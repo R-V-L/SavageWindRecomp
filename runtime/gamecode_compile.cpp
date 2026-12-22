@@ -78,9 +78,15 @@ static Digest header_digest(const fs::path &root)
     return hash.final();
 }
 
-static std::vector<std::string> arguments(const std::string &root, const std::string &name)
+static bool no_promotion(const Job &job)
 {
-    return {"-triple", "x86_64-sie-ps5", "-emit-obj", "-disable-free", "-clear-ast-before-backend",
+    static const char prefix[] = "// swgen: no-licm-promotion\n";
+    return job.source.compare(0, sizeof prefix - 1, prefix) == 0;
+}
+
+static std::vector<std::string> arguments(const std::string &root, const std::string &name, bool nopromotion = false)
+{
+    std::vector<std::string> out = {"-triple", "x86_64-sie-ps5", "-emit-obj", "-disable-free", "-clear-ast-before-backend",
         "-disable-llvm-verifier", "-discard-value-names", "-main-file-name", name,
         "-mrelocation-model", "pic", "-pic-level", "2", "-fhalf-no-semantic-interposition",
         "-mframe-pointer=non-leaf", "-relaxed-aliasing", "-fdenormal-fp-math=preserve-sign,preserve-sign",
@@ -89,7 +95,8 @@ static std::vector<std::string> arguments(const std::string &root, const std::st
         "-fvisibility-dllexport=protected", "-fvisibility-nodllstorageclass=default",
         "-fvisibility-externs-dllimport=default", "-fvisibility-externs-nodllstorageclass=default",
         "-target-cpu", "x86-64-v3", "-gno-column-info", "-debugger-tuning=sce",
-        "-mllvm", "-generate-arange-section", "-debug-forward-template-params", "-dwarf-explicit-import",
+        "-mllvm", "-generate-arange-section", "-mllvm", "-capture-tracking-max-uses-to-explore=100000",
+        "-debug-forward-template-params", "-dwarf-explicit-import",
         "-fdebug-compilation-dir=/gamecode", "-ffunction-sections", "-fdata-sections",
         "-fcoverage-compilation-dir=/gamecode", "-resource-dir", root,
         "-isysroot", root, "-isystem", root + "/include/c++/v1", "-isystem", root + "/include",
@@ -99,6 +106,9 @@ static std::vector<std::string> arguments(const std::string &root, const std::st
         "-fvisibility=hidden", "-femulated-tls", "-fgnuc-version=4.2.1", "-fdeclspec",
         "-fskip-odr-check-in-gmf", "-faddrsig", "-D__GCC_HAVE_DWARF2_CFI_ASM=1",
         "-x", "c", "/gamecode/" + name};
+    if (nopromotion)
+        out.insert(out.end() - 3, {"-mllvm", "-disable-licm-promotion"});
+    return out;
 }
 
 static Digest cache_key(const Job &job, const Digest &headers, const Digest &llvm_build)
@@ -108,7 +118,7 @@ static Digest cache_key(const Job &job, const Digest &headers, const Digest &llv
     add_field(hash, LLVM_VERSION_STRING);
     add_field(hash, llvm::StringRef(reinterpret_cast<const char *>(headers.data()), headers.size()));
     add_field(hash, llvm::StringRef(reinterpret_cast<const char *>(llvm_build.data()), llvm_build.size()));
-    for (const auto &arg : arguments("/include-root", job.name))
+    for (const auto &arg : arguments("/include-root", job.name, no_promotion(job)))
         add_field(hash, arg);
     add_field(hash, job.source);
     return hash.final();
@@ -116,7 +126,7 @@ static Digest cache_key(const Job &job, const Digest &headers, const Digest &llv
 
 static std::vector<char> compile_object(const Job &job, const std::string &root)
 {
-    auto args = arguments(root, job.name);
+    auto args = arguments(root, job.name, no_promotion(job));
     std::vector<const char *> raw;
     for (const auto &arg : args)
         raw.push_back(arg.c_str());
@@ -313,6 +323,7 @@ extern "C" int gamecode_build_objects(const GameCodeCompileInputs *inputs, const
         std::vector<Layout> layouts;
         U base = 0x7000000000ULL;
         for (unsigned i = 0; i < 3; ++i) {
+            if (i == 2) base += 0x4000000ULL;  // (CODE_MODS_SIZE, tools/layout.py)
             const auto *p = static_cast<const uint8_t *>(inputs->modules[i].data);
             modules.emplace_back(p, p + inputs->modules[i].size);
             Header h(modules.back());

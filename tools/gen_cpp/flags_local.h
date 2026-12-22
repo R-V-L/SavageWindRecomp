@@ -20,7 +20,7 @@ struct Effect {
     std::string kind; // Empty means no definition.
 };
 
-inline const std::regex kind_def(R"(\b(subs|adds|logic)(32|64)\(c, )");
+inline const std::regex kind_def(R"(\b(subs|adds|logic|fcmp)(32|64)\(c, )");
 inline const std::regex carry_def(R"(\b(adcs|sbcs)(32|64)\(c, )");
 inline const std::regex carry_use(R"(\b(adc|sbc)(32|64)\(c, )");
 inline const std::regex cond(R"(COND_([A-Z]{2})\(c\))");
@@ -32,6 +32,7 @@ inline std::string kind_name(const std::string &op)
 {
     if (op == "subs") return "sub";
     if (op == "adds") return "add";
+    if (op == "fcmp") return "fcmp";
     return "logic";
 }
 
@@ -42,7 +43,7 @@ inline bool contains(const std::string &code, const char *text)
 
 inline bool has_kind(const std::string &code)
 {
-    return contains(code, "subs") || contains(code, "adds") || contains(code, "logic");
+    return contains(code, "subs") || contains(code, "adds") || contains(code, "logic") || contains(code, "fcmp");
 }
 
 inline bool has_carry(const std::string &code)

@@ -128,6 +128,9 @@ static std::vector<Layout> layout(const fs::path &dir) {
         if (!fs::is_regular_file(dir / name) || (known && name.compare(0, 6, "subsdk") == 0 && name != "subsdk0")) {
             continue;
         }
+        if (name == "sdk") {
+            base += 0x4000000ULL;  // (CODE_MODS_SIZE, tools/layout.py)
+        }
         Header h(file(dir / name));
         U size = h.image_size();
         require(size <= 0x7080000000ULL - base, "layout exceeds module region");

@@ -135,10 +135,12 @@ std::vector<std::string> local_body(U entry, U end, const Scan &scan, std::set<U
     std::vector<std::string> texts(n + 1);
     for (const auto &line : lines) if (line.first <= n) texts[line.first] += line.second;
     auto rp = local_regs::plan(texts, succ, clean, reg_locals, trust);
-    std::vector<std::string> out{"void " + fn(entry) + "(Cpu *c) {", "    FN_ENTER(" + hx(entry) + ");"};
+    std::vector<std::string> out{"void " + fn(entry) + "(" + function_kind(entry, end) + ") {",
+                                 "    FN_ENTER(" + hx(entry) + ");"};
     if (fp.used) out.push_back("    " + fp.decl());
     if (!rp.regs.empty()) out.push_back("    " + rp.decl());
     for (auto &line : lines) out.push_back(line.first <= n ? rp.resolve(line.first, line.second) : line.second);
     out.push_back("}");
+    if (mode != "resume") limit_own(out);
     return out;
 }

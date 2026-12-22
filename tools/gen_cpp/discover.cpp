@@ -407,6 +407,12 @@ struct Discovery {
         for (auto [a, _] : nso.unwind_table()) {
             add(base + a);
         }
+        for (U tag : {U(12), U(13)}) {
+            auto found = nso.dyn.find(tag);
+            if (found != nso.dyn.end()) {
+                add(base + found->second);
+            }
+        }
         for (auto &s : nso.syms) {
             if (s.shndx && (s.info & 15) == 2) {
                 add(base + s.value);

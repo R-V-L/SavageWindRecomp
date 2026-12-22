@@ -132,8 +132,8 @@ inline std::string lift(uint32_t w) {
         if (bits(w, 14, 2) || bits(w, 0, 3)) {
             throw std::runtime_error("fcmp op");
         }
-        auto b = bits(w, 3, 1) ? "0" : SF + "(" + n(m) + ")";
-        return "c->nzcv = cmp_" + F + "(c, " + SF + "(" + n(nn) + "), " + b + ");";
+        auto b = bits(w, 3, 1) ? "0" : "fz_" + F + "(c, " + SF + "(" + n(m) + "))";
+        return "fcmp" + n(t ? 64u : 32u) + "(c, fz_" + F + "(c, " + SF + "(" + n(nn) + ")), " + b + ");";
     }
     if ((op3 & 7) == 4) {
         check();

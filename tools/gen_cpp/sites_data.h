@@ -3,6 +3,79 @@ static const Version versions[] = {
     {"1.9.0", "cd57b23fa4bbad65", true},
 };
 static const Site definitions[] = {
+    {"equip_set_open", "code", {
+        {
+            "f95b2663 f9427108 d63f0100 aa1303e0 "
+            "a9414ff4 a8c27bfd 17fffc86"
+            , 2},
+    }},
+    {"equip_set_layout_equip", "code", {
+        {
+            "5400000c/ff00001f 71000b1f 54000000/ff00001f 1e231000 "
+            "d63f0100 d2800bc9 5286db88 2a1f03e0 "
+            "f2c00b89 f8286a69 94000000/fc000000 2a0003f6"
+            , 0},
+    }},
+    {"equip_set_layout_remove", "code", {
+        {
+            "5400000c/ff00001f 71000b1f 54000000/ff00001f 1e231000 "
+            "d63f0100 d2800bc9 5286db88 2a1f03e0 "
+            "f2c00b89 f8286a69 94000000/fc000000 2a0003f5"
+            , 0},
+    }},
+    {"equip_set_text_equip", "code", {
+        {
+            "d10203a2 a93c63a8 94000000/fc000000 90000000/9f00001f "
+            "91266000 d10183a1 d10203a2 94000000/fc000000 "
+            "f95b3a60"
+            , 2},
+    }},
+    {"equip_set_text_remove", "code", {
+        {
+            "9100c3e2 a90067e8 94000000/fc000000 90000000/9f00001f "
+            "91266000 910043e1 9100c3e2 94000000/fc000000 "
+            "f95b3a60"
+            , 2},
+    }},
+    {"equip_set_choose", "code", {
+        {
+            "b9404688 51016508 7100191f 54000008/ff00001f "
+            "d0004409 9109a129 1000008a 3868692b"
+            , 0},
+    }},
+    {"equip_set_answer", "code", {
+        {
+            "94000000/fc000000 36000000/fff8001f 94000000/fc000000 51000c08 "
+            "7100251f 54000008/ff00001f f00044c9 9106e929"
+            , 2},
+    }},
+    {"inventory_preview_owner", "ref", {
+        {
+            "90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f "
+            "f95b1660 94000000/fc000000 b81fc3a0 d10013a1 "
+            "aa1403e0"
+            , 1},
+    }},
+    {"inventory_equip_preview", "code", {
+        {
+            "a9be7bfd a9014ff4 910003fd 90000008/9f00001f "
+            "aa0003f4 f9453d08 aa0103f3 f9400100 "
+            "94000000/fc000000 b4000000/ff00001f b9401a60"
+            , 0},
+    }},
+    {"pouch_equip_armor", "code", {
+        {
+            "a9bd7bfd a90157f6 a9024ff4 910003fd "
+            "9100a013 aa0003f4 2a0203f5 aa1303e0 "
+            "2a0103f6"
+            , 0},
+    }},
+    {"armor_series", "code", {
+        {
+            "90000003/9f00001f 90000002/9f00001f 91173c42 f9422c63 "
+            "52800024 14000000/fc000000 f0002c42 910f5042"
+            , 0},
+    }},
     {"dialogue_fast_tick", "code", {
         {
             "1f000820 bd404a6a bd005660 f9401a68 "
@@ -245,6 +318,98 @@ static const Site definitions[] = {
             "52800021"
             , 0},
     }},
+    {"history_pause_poll", "code", {
+        {
+            "94000000/fc000000 36000000/fff8001f 94000000/fc000000 3100041f "
+            "54000000/ff00001f 394a0a68 35000008/ff00001f"
+            , 0},
+    }},
+    {"history_title_update", "code", {
+        {
+            "aa1303e0 94000000/fc000000 36000000/fff8001f 52896688 "
+            "8b080276 39400ec8 35000008/ff00001f 394012c8 "
+            "35000008/ff00001f"
+            , 1},
+    }},
+    {"history_slot_info", "call", {
+        {
+            "90000008/9f00001f aa1403e0 b9400101/ffc003ff 2a1f03e2 "
+            "94000000/fc000000 394c0008 34000008/ff00001f b942fc08 "
+            "90000009/9f00001f b9000128/ffc003ff"
+            , 4},
+    }},
+    {"history_save_manager", "ref", {
+        {
+            "90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f "
+            "90000008/9f00001f b9400108/ffc003ff 34000008/ff00001f"
+            , 1},
+    }},
+    {"history_dialog_row", "ref", {
+        {
+            "90000013/9f00001f b9400260/ffc003ff 37f80000/fff8001f 90000009/9f00001f "
+            "b9400129/ffc003ff 35000009/ff00001f"
+            , 1},
+    }},
+    {"history_dialog_slot", "ref", {
+        {
+            "90000008/9f00001f b9400100/ffc003ff a8c17bfd d65f03c0"
+            , 1},
+    }},
+    {"history_dialog_done", "ref", {
+        {
+            "90000008/9f00001f 39400108/ffc003ff 7100051f 54000001/ff00001f "
+            "90000008/9f00001f 91000108/ffc003ff f9400108"
+            , 1},
+    }},
+    {"history_dialog_confirmed", "ref", {
+        {
+            "90000008/9f00001f 39400100/ffc003ff a8c17bfd d65f03c0 "
+            "2a1f03e0"
+            , 1},
+    }},
+    {"native_history_tick", "code", {
+        {
+            "1e2e1000 52895508 aa0003f3 8b080000 "
+            "94000000/fc000000 5286ec08 8b080274"
+            , 4},
+    }},
+    {"native_history_focus", "ref", {
+        {
+            "f0007a69/9f00001f b909d128/ffc003ff 52893709 5280050a "
+            "7100191f"
+            , 1},
+    }},
+    {"native_history_mode", "ref", {
+        {
+            "b0007a88/9f00001f 79000adf b909dd14/ffc003ff 90007868/9f00001f "
+            "f9421d08/ffc003ff"
+            , 2},
+    }},
+    {"native_history_open", "code", {
+        {
+            "aa1503e0 2a1f03e1 94000000/fc000000 b90002c0 "
+            "aa1303e0 94000000/fc000000 52800028"
+            , 5},
+    }},
+    {"native_history_pick", "code", {
+        {
+            "b949d681/ffc003ff aa1303e0 94000000/fc000000 f9401e68 "
+            "1e2e1000 b9403909 121e7929 b9003909"
+            , 2},
+    }},
+    {"native_history_button", "call", {
+        {
+            "7100091f 52800c28 1a881501 94000000/fc000000 "
+            "aa0003e1 aa1303e0 94000000/fc000000 51018ea8"
+            , 3},
+    }},
+    {"native_history_accept", "code", {
+        {
+            "d10103ff fd000be8 f90017f5 a901fbfd "
+            "a9034ff4 910063fd b9404428 aa0003f3 "
+            "7101891f"
+            , 0},
+    }},
     {"dialog_texts", "code", {
         {
             "d10143ff a9017bfd f90013f7 a90357f6 "
@@ -425,6 +590,18 @@ static const Site definitions[] = {
             "bd000820 bd409800 bd40ac01 bd400442"
             , 18},
     }},
+    {"persp_own_begin", "code", {
+        {
+            "910b43e0 1e282842 bd44b3e0 bd44b7e1 "
+            "94000000/fc000000 910033e0 910b43e2 aa1403e1"
+            , 0},
+    }},
+    {"persp_own_end", "code", {
+        {
+            "910b43e0 11000508 b922be68 94000000/fc000000 "
+            "14000000/fc000000 aa1303e0 94000000/fc000000 14000000/fc000000"
+            , 0},
+    }},
     {"day_cycle_time_only", "code", {
         {
             "90000008/9f00001f bd40c668 f9400108/ffc003ff f9400100 "
@@ -437,6 +614,41 @@ static const Site definitions[] = {
             "94000000/fc000000 1e200908 bd40ba60 52800028 "
             "39053e68"
             , 1},
+    }},
+    {"weather_forecast", "code", {
+        {
+            "4b16010a 4b17014c 6b00019f 5280006c "
+            "1a8cc1ac 6b17015f 1a8cd16a 6b16011f "
+            "1a8ad128 6b15033f 1a88b3f5 f942e688 "
+            "f9401900 94000000/fc000000"
+            , 10},
+    }},
+    {"weather_forecast_refresh", "code", {
+        {
+            "aa1403e0 94000000/fc000000 3940a276 90000017/9f00001f "
+            "2a0003f5 f94002f7/ffc003ff 9000001a/9f00001f 52802289 "
+            "b946c69c 710022df 54000008/ff00001f"
+            , 0},
+    }},
+    {"weather_forecast_rotate", "call", {
+        {
+            "b9431e69 6b28013f 54000000/ff00001f 12001d08 "
+            "aa1303e0 b9031e68 94000000/fc000000 b9431a68"
+            , 6},
+    }},
+    {"weather_forecast_publish", "code", {
+        {
+            "14000000/fc000000 aa1103e8 14000000/fc000000 aa1003e8 "
+            "39400108 710001df 1a960108 390a2668 "
+            "a9434ff4"
+            , 7},
+    }},
+    {"weather_hud_refresh", "code", {
+        {
+            "a9be7bfd f9000bf3 910003fd aa0003f3 "
+            "94000000/fc000000 36000000/fff8001f 91020260 f9400bf3 "
+            "90000001/9f00001f 91000021/ffc003ff a8c27bfd 14000000/fc000000"
+            , 5},
     }},
     {"arrow_fall_gravity", "code", {
         {
@@ -759,6 +971,13 @@ static const Site definitions[] = {
             "14000000/fc000000"
             , 0},
     }},
+    {"enemy_regen", "code", {
+        {
+            "1e283800 1e212000 bd000260 54000009/ff00001f "
+            "91003260 94000000/fc000000 bd400e60 0f016681 "
+            "1e283800 1e212000 bd000e60 54000008/ff00001f"
+            , 3},
+    }},
     {"cook_great_success", "code", {
         {
             "5400000c/ff00001f a9434ff4 f9400bf7 a94257f6 "
@@ -806,6 +1025,30 @@ static const Site definitions[] = {
             "f9400268/ffc003ff 1e200923 910083e0 910063a1 "
             "bd400101 1e210860 bd4057e1 1e210809"
             , 4},
+    }},
+    {"aim_angles", "code", {
+        {
+            "94000000/fc000000 f85b43a8 9101c3e0 3901c3ff "
+            "f9003fff 390203ff f81a83a8 b85bc3a8"
+            , 0},
+    }},
+    {"aim_offset", "code", {
+        {
+            "94000000/fc000000 bd486e83 1e202863 bd487280 "
+            "bd487684 1e242842 1e212801 bd086283"
+            , 0},
+    }},
+    {"finder_angles", "code", {
+        {
+            "94000000/fc000000 f84443e8 aa1603e0 f9001fe8 "
+            "b9404fe8 b90043e8 94000000/fc000000 360000a0"
+            , 0},
+    }},
+    {"finder_offset", "code", {
+        {
+            "94000000/fc000000 bd486e63 1e202860 bd487263 "
+            "1e212861 bd487663 bd086260 1e232842"
+            , 0},
     }},
     {"cam_pitch_item", "code", {
         {
@@ -975,6 +1218,43 @@ static const Site definitions[] = {
             "aa0003e1 121e1508"
             , 7},
     }},
+    {"placement_list_a", "code", {
+        {
+            "52820001 aa1903e2 52800103 94000000/fc000000 "
+            "911c8260 52820001 aa1903e2 52800103"
+            , 0},
+    }},
+    {"placement_list_b", "code", {
+        {
+            "52820001 aa1903e2 52800103 94000000/fc000000 "
+            "5280bb9a 911ac260 aa1903e2 2a1a03e1"
+            , 0},
+    }},
+    {"placement_list_made", "code", {
+        {
+            "5280bb9a 911ac260 aa1903e2 2a1a03e1 "
+            "52800103 94000000/fc000000 911cc260 2a1a03e1"
+            , 0},
+    }},
+    {"placement_mass_units", "code", {
+        {
+            "d281a908 910043e1 f903da7a f2c2ee08 "
+            "aa1a03e0 a90223f8 529999a8 72a7c988"
+            , 0},
+    }},
+    {"placement_mass_heap", "code", {
+        {
+            "52a02808 f9413129 eb08001f 910043e1 "
+            "aa1603e2 9a883000 90000008/9f00001f 91000108/ffc003ff"
+            , 0},
+    }},
+    {"placement_pool_size", "code", {
+        {
+            "aa1603e0 52800102 94000000/fc000000 2a1f03e1 "
+            "aa1603e2 aa0003f7 94000000/fc000000 b85fc3a2 "
+            "aa1703e0 aa1403e1 f9003677 94000000/fc000000"
+            , 7},
+    }},
     {"grass_range", "code", {
         {
             "bd400024 bd000004 bd400425 bd000405 "
@@ -1124,6 +1404,43 @@ static const Site definitions[] = {
             "a940fbfd fc4207e8 d65f03c0"
             , 2},
     }},
+    {"just_avoid_time_side_step", "code", {
+        {
+            "bd400120 b9184d14 bd184500 bd184900 "
+            "f9402e69 f9400668 bd400120 b9185914"
+            , 0},
+    }},
+    {"just_avoid_time_back_jump", "code", {
+        {
+            "bd400120 b9184d14 bd184500 bd184900 "
+            "f9402269 f9400668 bd400120 b9185914"
+            , 0},
+    }},
+    {"guard_just_enter", "code", {
+        {
+            "a9be7bfd f9000bf3 910003fd aa0003f3 "
+            "94000000/fc000000 f9400668 90000001/9f00001f 91000021/ffc003ff "
+            "1e3e1000 52800022 b94ced09 32040129"
+            , 0},
+    }},
+    {"guard_just_calc", "code", {
+        {
+            "d101c3ff a9057bfd a9064ff4 910143fd "
+            "aa0003f3 f9400400 94000000/fc000000 f9400668"
+            , 0},
+    }},
+    {"guard_just_window", "code", {
+        {
+            "36000000/fff8001f b94c4109 321b0129 b90c4109 "
+            "90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff f9400129/ffc003ff"
+            , 0},
+    }},
+    {"guard_just_read", "code", {
+        {
+            "39710008 37280008/fff8001f f9400008 f9457101 "
+            "d61f0020 52800020 d65f03c0"
+            , 0},
+    }},
     {"sprint_cost", "code", {
         {
             "f9401268 2a1f03e1 bd400100 94000000/fc000000 "
@@ -1227,6 +1544,98 @@ static const Site definitions[] = {
             "d101c3ff a9017bfd a9026ffc a90367fa "
             "a9045ff8 a90557f6 a9064ff4 910043fd "
             "90000008/9f00001f aa0003f3 f9400108/ffc003ff aa0103e0"
+            , 0},
+    }},
+    {"stamps_load", "code", {
+        {
+            "b946d268 7100051f 5400000b/ff00001f 90000008/9f00001f "
+            "2a1f03f4 bd400108/ffc003ff 910013e0 2a1403e1"
+            , 0},
+    }},
+    {"stamps_loaded", "code", {
+        {
+            "94000000/fc000000 14000000/fc000000 fd400be8 a9444ff4 "
+            "a94357f6 f94017f7 a941fbfd 910143ff"
+            , 3},
+    }},
+    {"stamps_store", "code", {
+        {
+            "d10103ff a9017bfd a90257f6 a9034ff4 "
+            "910043fd b946b008 aa0003f3 7100011f"
+            , 0},
+    }},
+    {"stamps_free", "code", {
+        {
+            "a9bd7bfd a90157f6 a9024ff4 910003fd "
+            "b9824008 aa0003f3 91090014 34000008/ff00001f"
+            , 0},
+    }},
+    {"stamp_add", "code", {
+        {
+            "d10103ff a9027bfd a9034ff4 910083fd "
+            "b9000be1 528005a9 aa0203f3 b9400be8"
+            , 0},
+    }},
+    {"stamps_icons", "code", {
+        {
+            "d2800c88 f2c000a8 b9020e75 b9023675 "
+            "f9010a76 f9011668"
+            , 0},
+    }},
+    {"stamp_icon", "code", {
+        {
+            "a9be7bfd a9014ff4 910003fd aa0103f3 "
+            "aa0003f4 b40001e1 f9400668 f9000e74"
+            , 0},
+    }},
+    {"stamps_view", "code", {
+        {
+            "f9431515 91188109 eb0902bf 54000000/ff00001f "
+            "91186117"
+            , 0},
+    }},
+    {"stamp_next", "code", {
+        {
+            "f9432809 aa0003e8 f100013f b978e10a "
+            "1a9f07e0 3400000a/ff00001f 7100055f 54000001/ff00001f"
+            , 0},
+    }},
+    {"stamps_left", "code", {
+        {
+            "2a1f03e9 4b090100 d65f03c0 b9461400 "
+            "d65f03c0"
+            , 1},
+    }},
+    {"stamps_max", "code", {
+        {
+            "2a1f03e9 4b090100 d65f03c0 b9461400 "
+            "d65f03c0"
+            , 3},
+    }},
+    {"stamps_text", "code", {
+        {
+            "d101c3ff fd0023e8 a9057bfd a9064ff4 "
+            "910143fd 90000008/9f00001f aa0003f3 f9400108/ffc003ff"
+            , 0},
+    }},
+    {"stamps_text_max", "code", {
+        {
+            "d10183ff a9047bfd f9002bf3 910103fd "
+            "90000008/9f00001f aa0003f3 f9400108/ffc003ff f9400100"
+            , 0},
+    }},
+    {"amiibo_new_day", "code", {
+        {
+            "d10183ff a9047bfd a9054ff4 910103fd "
+            "d10063a0 94000000/fc000000 910083e0 f90013ff "
+            "94000000/fc000000 90000001/9f00001f 91000021/ffc003ff"
+            , 0},
+    }},
+    {"amiibo_touched", "code", {
+        {
+            "90000008/9f00001f aa0103e0 f9400108/ffc003ff f9400108 "
+            "b40000a8 395f6108 34000068 2a1f03e0 "
+            "d65f03c0"
             , 0},
     }},
     {"lookat_update", "code", {
@@ -1488,6 +1897,18 @@ static const Site definitions[] = {
             "f94002f6 94000000/fc000000 2a0003e2 aa1603e0"
             , 2},
     }},
+    {"autosave_request", "code", {
+        {
+            "90000008/9f00001f f9400108/ffc003ff f9400108 b4000008/ff00001f "
+            "d10183ff a9017bfd f90013f9 a9035ff8"
+            , 0},
+    }},
+    {"save_mgr", "ref", {
+        {
+            "90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f "
+            "39427408 aa0003f3 36080008/fff8001f 91020260"
+            , 1},
+    }},
     {"actor_create", "call", {
         {
             "94000000/fc000000 14000000/fc000000 90000016/9f00001f f94002d6/ffc003ff "
@@ -1593,6 +2014,13 @@ static const Site definitions[] = {
         {
             "b5000001/ff00001f 2a1f03e0 d65f03c0 a9be7bfd "
             "f9000bf3 910003fd aa0103f3 2a1f03e1"
+            , 0},
+    }},
+    {"replace_target_gate", "code", {
+        {
+            "d10143ff a9017bfd a9025ff8 a90357f6 "
+            "a9044ff4 910043fd 2a0103f3 aa0003f4 "
+            "b9000be2 36000141 b81fc3a2 12bfd008"
             , 0},
     }},
     {"actor_link_assign", "code", {
@@ -1721,6 +2149,13 @@ static const Site definitions[] = {
         {
             "d106c3ff a9167bfd f900bbfc a9185ff8 "
             "a91957f6 a91a4ff4 910583fd 90000008/9f00001f"
+            , 0},
+    }},
+    {"event_flow", "code", {
+        {
+            "a9be7bfd f9000bf3 910003fd aa0003f3 "
+            "94000000/fc000000 37000000/fff8001f aa1303e0 94000000/fc000000 "
+            "94000000/fc000000 aa1303e0 52800021 94000000/fc000000"
             , 0},
     }},
     {"replace_card_close_gate", "code", {
@@ -1917,6 +2352,30 @@ static const Site definitions[] = {
             "aa0003e1 f9012e60 52802000 52800102"
             , 1},
     }},
+    {"game_save_buffer", "code", {
+        {
+            "d2a00609 f2e00209 a93927a8 d2804008 "
+            "f2e00028"
+            , 1},
+    }},
+    {"game_shrine_buffer", "code", {
+        {
+            "52820000 72a03c00 52800102 94000000/fc000000 "
+            "aa0003e1 f901eaa0 f941dea0 52a03c02"
+            , 1},
+    }},
+    {"game_shrine_heap", "code", {
+        {
+            "8b080121 f940014a/ffc003ff 91004156 a901d7f6 "
+            "94000000/fc000000 f900ae60 b4000000/ff00001f"
+            , 0},
+    }},
+    {"texture_retry", "code", {
+        {
+            "52800020 d65f03c0 a9bd7bfd f9000bf5 "
+            "a9024ff4 910003fd 39406008 9104c015"
+            , 0},
+    }},
     {"game_ui_heap", "code", {
         {
             "52a03800 90000008/9f00001f 90000009/9f00001f 91000129/ffc003ff "
@@ -1983,14 +2442,81 @@ static const Site definitions[] = {
             "b4000009/ff00001f f94002ca d1006301 d10013a2"
             , 1},
     }},
+    {"korok_radar_begin", "code", {
+        {
+            "b9405c08 7100011f 5400004d d65f03c0 "
+            "d10303ff 6d0433ed f90043f9"
+            , 0},
+    }},
+    {"korok_panel_focus", "code", {
+        {
+            "d10203ff a9067bfd a9074ff4 910183fd "
+            "b9410408 52800029 7100191f 1ac82128"
+            , 0},
+    }},
+    {"korok_panel_select", "code", {
+        {
+            "54000060 d65f03c0 14000088 14000001 "
+            "a9bc7bfd a9015ff8 a90257f6 a9034ff4 "
+            "910003fd f9409413 aa0103f5 aa0003f4"
+            , 4},
+    }},
+    {"korok_panel_set_text", "call", {
+        {
+            "910023e1 910063e2 a900d7f6 f9401100 "
+            "9402ca9a f940ca68 f00042a1 9137b821"
+            , 4},
+    }},
+    {"korok_panel_messages", "ref", {
+        {
+            "b0008240 9124c000 910023e1 a900a3f6 "
+            "910063e2 9402ca6c f940ca68"
+            , 1},
+    }},
+    {"korok_slate_state", "ref", {
+        {
+            "2a1f03f5 b0008228 913be108 f9400100 "
+            "97fee956 6b0002bf 54000080"
+            , 2},
+    }},
+    {"korok_radar_update", "code", {
+        {
+            "1e212000 1a9fd7e1 aa1303e0 9400016e "
+            "91030260 97e8c892 f9006a60"
+            , 3},
+    }},
+    {"korok_search", "code", {
+        {
+            "9000b348 91062108 f9400108 b4002c68 "
+            "d10483ff fd005be8 a90c7bfd"
+            , 0},
+    }},
+    {"korok_search_npc", "code", {
+        {
+            "54ffe6c8 52800028 39012268 f943e6a8 "
+            "f9402108 b4ffe628 f9402d18"
+            , 2},
+    }},
+    {"korok_search_linked", "code", {
+        {
+            "3707d360 52800028 39012268 17fffe98 "
+            "aa1a03fc 3607d2cc 17fffff5"
+            , 2},
+    }},
     {"main_data", "data", {
     }},
     {"main_end", "end", {
     }},
 };
 static const std::vector<std::vector<std::string>> optional_groups = {
+    {"equip_set_open", "equip_set_layout_equip", "equip_set_layout_remove", "equip_set_text_equip", "equip_set_text_remove", "equip_set_choose", "equip_set_answer", "pouch_equip_armor", "armor_series", "inventory_equip_preview", "inventory_preview_owner"},
+    {"korok_radar_begin", "korok_radar_update", "korok_search", "korok_search_npc", "korok_search_linked", "korok_panel_focus", "korok_panel_select", "korok_panel_set_text", "korok_panel_messages", "korok_slate_state"},
+    {"native_history_tick", "native_history_focus", "native_history_mode", "native_history_open", "native_history_pick", "native_history_button", "native_history_accept"},
+    {"history_pause_poll", "history_title_update", "history_slot_info", "history_save_manager", "history_dialog_row", "history_dialog_slot", "history_dialog_done", "history_dialog_confirmed"},
     {"ui_layout_draw", "ui_layout_native", "ui_layout_pane"},
-    {"replace_layout_calculate", "pouch_can_receive", "replace_toast_start", "replace_pickup_status", "replace_draw_info_reset", "actor_link_copy", "replace_interaction_target", "actor_link_assign", "replace_card_prepare", "replace_card_close", "replace_component_update", "replace_ai_child_matches", "replace_pickup_call_a", "replace_pickup_call_b", "replace_pickup_call_c", "replace_safe_string_vtable_slot", "replace_string_assign", "replace_card_manager_slot", "replace_pouch_manager_slot", "replace_interaction_manager_slot", "replace_chest_closed_wait_name", "replace_weapon_modifier", "replace_toast_vtable", "replace_game_picture_vtable", "replace_picture_vtable_base", "replace_popup", "replace_item_popup", "replace_receive", "replace_card_close_gate", "replace_card_action", "replace_chest_update", "replace_query", "replace_toast_update", "replace_pane_draw", "replace_anim_advance", "replace_ui_draw", "replace_tick_call", "replace_fill_call", "replace_chest_return", "replace_query_return", "replace_toast_return", "replace_toast_tail_a", "replace_toast_tail_b", "replace_ui_draw_native", "replace_full_info_call"},
+    {"replace_layout_calculate", "pouch_can_receive", "replace_toast_start", "replace_pickup_status", "replace_draw_info_reset", "actor_link_copy", "replace_interaction_target", "actor_link_assign", "replace_card_prepare", "replace_card_close", "replace_component_update", "replace_ai_child_matches", "replace_pickup_call_a", "replace_pickup_call_b", "replace_pickup_call_c", "replace_safe_string_vtable_slot", "replace_string_assign", "replace_card_manager_slot", "replace_pouch_manager_slot", "replace_interaction_manager_slot", "replace_chest_closed_wait_name", "replace_weapon_modifier", "replace_toast_vtable", "replace_game_picture_vtable", "replace_picture_vtable_base", "replace_popup", "replace_item_popup", "replace_receive", "replace_card_close_gate", "replace_card_action", "replace_chest_update", "replace_query", "replace_toast_update", "replace_pane_draw", "replace_anim_advance", "replace_ui_draw", "replace_tick_call", "replace_fill_call", "replace_chest_return", "replace_query_return", "replace_toast_return", "replace_toast_tail_a", "replace_toast_tail_b", "replace_ui_draw_native", "replace_full_info_call", "replace_target_gate"},
+    {"event_flow"},
+    {"enemy_regen"},
     {"quick_drop_tick", "quick_drop_actor_call", "player_drop_forbidden", "actor_info_lookup", "actor_info_has_tag", "pouch_discard", "player_equipment", "pouch_default_name", "player_schedule_equip", "pouch_equipped_snapshot", "actor_index_assign", "actor_index_resolve", "actor_index_release", "actor_link_release", "actor_link_alive", "pouch_cleanup", "player_actor", "quick_drop_trash_prohibited", "quick_drop_actor_method", "actor_info"},
     {"quick_sort_enter", "quick_sort_menu", "pouch_page_count", "pouch_page_item", "pouch_item_type", "quick_sort_modal", "pouch_sort", "quick_sort_refill", "quick_sort_mapping", "quick_sort_cursor", "quick_sort_labels", "pouch_lock", "pouch_unlock", "quick_sort_event", "quick_sort_player_busy"},
     {"opt_two_redraw", "opt_two_select", "opt_two_state", "opt_two_decide", "opt_two_after", "opt_two_row_state", "opt_two_update_control", "opt_two_initial_control", "opt_two_left", "opt_two_right", "opt_two_text", "opt_two_help", "opt_two_pane_calc"},
@@ -2012,12 +2538,15 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"pc_cursor_manager", "pc_cursor_activate", "pc_pane_bounds"},
     {"menu_wrap", "ui_control_layer"},
     {"cam_stick", "cam_pitch_chase", "cam_pitch_surf", "cam_pitch_wakeboard", "cam_pitch_aim", "cam_pitch_item"},
+    {"aim_angles", "aim_offset"},
+    {"finder_angles", "finder_offset"},
     {"cam_reverse_x", "cam_reverse_y"},
     {"screen_state"},
     {"pause_button", "msg_find", "pause_upgrade_offer", "pause_upgrade_owned", "pause_upgrade_text"},
     {"cam_stick_end"},
     {"traverse_scale", "traverse_scale_default"},
     {"placement_pool_take"},
+    {"placement_list_a", "placement_list_b", "placement_list_made", "placement_mass_units", "placement_mass_heap", "placement_pool_size"},
     {"traverse_entry", "byml_get_string", "byml_sstr_vt"},
     {"grass_range", "grass_fade_blades", "grass_fade_quads"},
     {"grass_blade_slots", "grass_blade_cap_a", "grass_blade_cap_b", "grass_blade_cap_c", "grass_blade_cap_c_max", "grass_blade_lateral_near", "grass_blade_lateral_far"},
@@ -2025,10 +2554,15 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"tree_start"},
     {"act_hold", "act_trig", "act_masks"},
     {"pouch_remove_arrows"},
+    {"stamps_load", "stamps_loaded", "stamps_store", "stamps_free", "stamp_add", "stamps_icons", "stamp_icon", "stamps_view", "stamp_next", "stamps_left", "stamps_max", "stamps_text", "stamps_text_max"},
+    {"amiibo_new_day", "amiibo_touched"},
     {"no_wear_store"},
     {"no_wear_hit", "no_wear_ret"},
     {"link_life_store", "link_life_tick"},
     {"stamina_store"},
+    {"just_avoid_time_side_step", "just_avoid_time_back_jump"},
+    {"guard_just_enter", "guard_just_calc", "guard_just_window"},
+    {"guard_just_read"},
     {"sprint_cost", "sprint_press_cost", "battle_info_field", "battle_info_b", "battle_info_c"},
     {"camera_squat_idle", "camera_enter_start", "camera_exit_finished", "camera_exit_active", "camera_leave"},
     {"horse_crash", "horse_stop_check"},
@@ -2038,12 +2572,16 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"item_tick", "pouch_item_get", "pouch_mgr"},
     {"pouch_item_get_one"},
     {"pouch_item_remove"},
+    {"autosave_request", "save_mgr"},
     {"actor_create", "actor_creator", "actor_create_heap", "inst_params_vt", "inst_params_init", "inst_params_add", "inst_params_add_string"},
     {"horse_cam_lr"},
     {"game_heap_size", "game_root_heap_size"},
     {"game_fixed_heap_size", "game_texarc_heap_size"},
     {"game_texture_pool", "game_texture_pool_b"},
+    {"game_save_buffer"},
+    {"game_shrine_buffer", "game_shrine_heap"},
     {"game_resource_s", "game_resource_l", "game_starter_pack", "game_starter_pack_title"},
+    {"texture_retry"},
     {"game_ui_heap", "game_ui_heap_b"},
     {"game_havok_heap", "game_physics_system", "game_physics_temp", "game_physics_temp_low"},
     {"game_gamedata_work"},
@@ -2083,6 +2621,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"replace_draw_info_reset", 0x7000f60944ULL},
         {"actor_link_copy", 0x7001070ce0ULL},
         {"replace_interaction_target", 0x70010d544cULL},
+        {"replace_target_gate", 0x70010d52e0ULL},
         {"actor_link_assign", 0x700112649cULL},
         {"replace_card_prepare", 0x70013e942cULL},
         {"replace_card_close", 0x70013e99c4ULL},
@@ -2124,6 +2663,17 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"quick_drop_tick", 0x7000e68168ULL},
         {"quick_drop_actor_call", 0x7001223f50ULL},
         {"player_drop_forbidden", 0x7000cc0334ULL},
+        {"equip_set_open", 0x7000e409acULL},
+        {"equip_set_layout_equip", 0x7000e5835cULL},
+        {"equip_set_layout_remove", 0x7000e58984ULL},
+        {"equip_set_text_equip", 0x7000e586a8ULL},
+        {"equip_set_text_remove", 0x7000e58cc8ULL},
+        {"equip_set_choose", 0x7000e59984ULL},
+        {"equip_set_answer", 0x7000e40a28ULL},
+        {"pouch_equip_armor", 0x7000d96fd8ULL},
+        {"inventory_equip_preview", 0x7000e3c2d0ULL},
+        {"inventory_preview_owner", 0x7001e15fb8ULL},
+        {"armor_series", 0x700108d000ULL},
         {"actor_info_lookup", 0x700108dc0cULL},
         {"actor_info_has_tag", 0x700108e7a0ULL},
         {"pouch_discard", 0x7000d9784cULL},
@@ -2225,6 +2775,11 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"quick_menu_capture_alpha", 0x7000e26a38ULL},
         {"day_cycle_time_only", 0x70014266d4ULL},
         {"day_cycle_normal", 0x7001426788ULL},
+        {"weather_forecast", 0x7001428cf8ULL},
+        {"weather_forecast_refresh", 0x7001429d68ULL},
+        {"weather_forecast_rotate", 0x70014295c0ULL},
+        {"weather_forecast_publish", 0x70014294a8ULL},
+        {"weather_hud_refresh", 0x7000ddc7acULL},
         {"arrow_fall_gravity", 0x70005ee734ULL},
         {"glide_overspeed_dec_181c", 0x7000c866f0ULL},
         {"glide_overspeed_dec_1824", 0x7000c867b4ULL},
@@ -2260,6 +2815,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"frustum_tb0", 0x7000eb4f60ULL},
         {"frustum_tb1", 0x7000eb4f80ULL},
         {"persp_unproject_x", 0x7000eb4b58ULL},
+        {"persp_own_begin", 0x70010bb2ecULL},
+        {"persp_own_end", 0x70010bb478ULL},
         {"pause_state", 0x7001e1611cULL},
         {"tp_gate", 0x70010b7a40ULL},
         {"event_mgr", 0x7001e3a638ULL},
@@ -2276,6 +2833,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"rune_no_cd_bomb", 0x7000cc12b8ULL},
         {"rune_no_cd_stasis", 0x7000b3d300ULL},
         {"cook_great_success", 0x7000cfe9e0ULL},
+        {"event_flow", 0x70000a57a0ULL},
+        {"enemy_regen", 0x70010cbc5cULL},
         {"cam_stick", 0x7000d57fe0ULL},
         {"cam_stick_end", 0x7000d5801cULL},
         {"horse_cam_lr", 0x7000c29000ULL},
@@ -2283,6 +2842,10 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"cam_pitch_surf", 0x7000c1a52cULL},
         {"cam_pitch_wakeboard", 0x7000c22104ULL},
         {"cam_pitch_aim", 0x7000bf0bfcULL},
+        {"aim_angles", 0x7000bf096cULL},
+        {"aim_offset", 0x7000bf118cULL},
+        {"finder_angles", 0x7000c0d348ULL},
+        {"finder_offset", 0x7000c0dab4ULL},
         {"cam_pitch_item", 0x7000bf2c0cULL},
         {"cam_reverse_x", 0x7000d17024ULL},
         {"cam_reverse_y", 0x7000d1703cULL},
@@ -2290,6 +2853,12 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"traverse_scale_default", 0x70010a4694ULL},
         {"traverse_entry", 0x70010a4644ULL},
         {"placement_pool_take", 0x700109cc74ULL},
+        {"placement_list_a", 0x700153db7cULL},
+        {"placement_list_b", 0x700153db90ULL},
+        {"placement_list_made", 0x700153dba0ULL},
+        {"placement_mass_units", 0x700153dd58ULL},
+        {"placement_mass_heap", 0x700153a2e4ULL},
+        {"placement_pool_size", 0x70010abf8cULL},
         {"byml_get_string", 0x700128d8b4ULL},
         {"byml_sstr_vt", 0x7001bc32b8ULL},
         {"grass_range", 0x70013ad8b0ULL},
@@ -2314,6 +2883,10 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"game_resource_l", 0x700155fde0ULL},
         {"game_starter_pack", 0x7001209a8cULL},
         {"game_starter_pack_title", 0x7001209a90ULL},
+        {"game_save_buffer", 0x700112b228ULL},
+        {"game_shrine_buffer", 0x700156087cULL},
+        {"game_shrine_heap", 0x7000d0389cULL},
+        {"texture_retry", 0x700131ed0cULL},
         {"game_ui_heap", 0x7000e612ecULL},
         {"game_ui_heap_b", 0x7000e61348ULL},
         {"game_havok_heap", 0x700156dfc8ULL},
@@ -2329,12 +2902,33 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"act_trig", 0x7000d16f74ULL},
         {"act_masks", 0x70016d89b4ULL},
         {"pouch_remove_arrows", 0x7000d93814ULL},
+        {"stamps_load", 0x7000d86bc4ULL},
+        {"stamps_loaded", 0x7000d86c40ULL},
+        {"stamps_store", 0x7000d8a034ULL},
+        {"stamps_free", 0x7000d86cf4ULL},
+        {"stamp_add", 0x7000d8b6b8ULL},
+        {"stamps_icons", 0x7000d844e0ULL},
+        {"stamp_icon", 0x7000d7b438ULL},
+        {"stamps_view", 0x7000db0000ULL},
+        {"stamp_next", 0x7000d8a8c4ULL},
+        {"stamps_left", 0x7000d8b1a4ULL},
+        {"stamps_max", 0x7000d8b1acULL},
+        {"stamps_text", 0x7000dd9700ULL},
+        {"stamps_text_max", 0x7000dd96a0ULL},
+        {"amiibo_new_day", 0x7000b0b33cULL},
+        {"amiibo_touched", 0x7000b0a4b4ULL},
         {"no_wear_store", 0x7000d93d50ULL},
         {"no_wear_hit", 0x7000b9542cULL},
         {"no_wear_ret", 0x70007b09f4ULL},
         {"link_life_store", 0x7000cc4e70ULL},
         {"link_life_tick", 0x7000cc4da4ULL},
         {"stamina_store", 0x7000cc7430ULL},
+        {"just_avoid_time_side_step", 0x7000c90be0ULL},
+        {"just_avoid_time_back_jump", 0x7000c63fecULL},
+        {"guard_just_enter", 0x7000c77dc4ULL},
+        {"guard_just_calc", 0x7000c77e18ULL},
+        {"guard_just_window", 0x7000c77e64ULL},
+        {"guard_just_read", 0x7000cec48cULL},
         {"sprint_cost", 0x7000c84854ULL},
         {"sprint_press_cost", 0x7000c848a0ULL},
         {"battle_info_field", 0x7001345060ULL},
@@ -2355,6 +2949,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"pouch_item_get_one", 0x7000d92e3cULL},
         {"pouch_item_remove", 0x7000d93320ULL},
         {"pouch_mgr", 0x7001e18570ULL},
+        {"autosave_request", 0x7000d4b2ccULL},
+        {"save_mgr", 0x7001e166e8ULL},
         {"actor_create", 0x7001535b10ULL},
         {"actor_creator", 0x7001e95430ULL},
         {"actor_create_heap", 0x7001e14cd8ULL},

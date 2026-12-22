@@ -99,6 +99,7 @@ struct Emitter {
     bool locals = false, trust = true;
     size_t reg_locals = 6;
     std::map<std::tuple<U, bool, int>, bool> entry_flags_cache;
+    bool no_promotion = false;
 
     explicit Emitter(Discovery &dis, const std::string &hle_path, const std::map<std::string, U> &sites,
                      const std::string *hle_text = nullptr)
@@ -173,6 +174,46 @@ struct Emitter {
         entry_flags_cache[key] = result;
         return result;
     }
+    std::string function_kind(U entry, U end) const
+    {
+        bool own = true;
+        for (U a = entry; a < end; a += 4) {
+            if (patches.count(a)) {
+                own = false;
+                break;
+            }
+            auto ins = instruction(d.word(a), a);
+            if (ins.kind == "asm" || (ins.kind == "bl" && setjmps.count(ins.target))) {
+                own = false;
+                break;
+            }
+        }
+        if (own) {
+            static const std::regex fp_op(R"(c->v\[|\bV[A-Z]*[0-9]*\(|\b(?:fp|sl|rt_v)\w*\()");
+            size_t fp = 0, count = (end - entry) / 4;
+            for (U a = entry; a < end; a += 4) {
+                auto ins = instruction(d.word(a), a);
+                if (!ins.code.empty() && std::regex_search(ins.code, fp_op)) ++fp;
+            }
+            if (fp * 5 > count) return "CPU_OWN_FP";
+        }
+        return own ? "CPU_OWN" : "CPU_ARG";
+    }
+    static void limit_own(std::vector<std::string> &out)
+    {
+        if (out.empty() || out[0].find("(CPU_OWN") == std::string::npos) return;
+        size_t uses = 0;
+        for (const auto &line : out) {
+            for (const char *needle : {"c->", "(c)", "(c,"}) {
+                size_t pos = 0;
+                while ((pos = line.find(needle, pos)) != std::string::npos) { ++uses; ++pos; }
+            }
+        }
+        if (uses > 9000) {
+            local_regs::replace_all(out[0], "(CPU_OWN_FP", "(CPU_ARG");
+            local_regs::replace_all(out[0], "(CPU_OWN", "(CPU_ARG");
+        }
+    }
 #include "emit_local.h"
     std::vector<std::string> body(U entry, U end, const Scan &scan, std::set<U> &refs, const std::string &mode)
     {
@@ -180,10 +221,10 @@ struct Emitter {
         bool all = mode == "resume" || (mode == "plain" && (!scan.tables.empty() || !scan.all.empty()));
         if (locals && !all) return local_body(entry, end, scan, refs, mode);
         if (mode == "resume") {
-            out.push_back("__attribute__((cold, noinline, optnone)) static void " + fn(entry) + "_r(Cpu *c) {");
+            out.push_back("__attribute__((cold, noinline, optnone)) static void " + fn(entry) + "_r(CPU_ARG) {");
             out.push_back("    goto L_dispatch;");
         } else {
-            out.push_back("void " + fn(entry) + "(Cpu *c) {");
+            out.push_back("void " + fn(entry) + "(" + function_kind(entry, end) + ") {");
             out.push_back("    FN_ENTER(" + hx(entry) + ");");
         }
         auto jump = [&](U t, size_t index) {
@@ -265,15 +306,20 @@ struct Emitter {
             out.push_back("    __attribute__((musttail)) return rt_dispatch(c);");
         }
         out.push_back("}");
+        if (mode != "resume") limit_own(out);
         return out;
     }
     std::vector<std::string> function(U a, U end, const Scan &scan, std::set<U> &refs)
     {
+        no_promotion = false;
         if (hle.count(a))
-            return {"void " + fn(a) + "(Cpu *c) {", "    " + sanitize(hle.at(a)) + "(c);", "}"};
-        if (scan.tables.empty() || !scan.all.empty())
-            return body(a, end, scan, refs, "plain");
-        std::vector<std::string> r{"static void " + fn(a) + "_r(Cpu *c);"};
+            return {"void " + fn(a) + "(CPU_ARG) {", "    " + sanitize(hle.at(a)) + "(c);", "}"};
+        if (scan.tables.empty() || !scan.all.empty()) {
+            auto out = body(a, end, scan, refs, "plain");
+            no_promotion = !scan.all.empty() && (end - a) / 4 >= 3000;
+            return out;
+        }
+        std::vector<std::string> r{"static void " + fn(a) + "_r(CPU_ARG);"};
         auto fast = body(a, end, scan, refs, "fast"), resume = body(a, end, scan, refs, "resume");
         r.insert(r.end(), fast.begin(), fast.end());
         r.insert(r.end(), resume.begin(), resume.end());
@@ -342,6 +388,7 @@ static void generate(const std::string &name, const fs::path &input, U base, con
         U addr;
         std::vector<std::string> lines;
         std::set<U> refs;
+        bool nopromotion = false;
     };
     std::optional<Pending> pending;
     size_t ci = 0, nchunks = 0;
@@ -349,6 +396,7 @@ static void generate(const std::string &name, const fs::path &input, U base, con
         std::vector<std::string> body;
         std::set<U> refs;
         std::vector<U> fns;
+        bool nopromotion = false;
         size_t size = 0;
         while ((pending || ci < order.size()) && fns.size() < opts.chunk && size < opts.bytes) {
             Pending p;
@@ -359,6 +407,7 @@ static void generate(const std::string &name, const fs::path &input, U base, con
                 p.addr = order[ci++];
                 U end = ci < full_order.size() ? full_order[ci] : d.hi;
                 p.lines = e.function(p.addr, end, d.scanned.at({p.addr, end}), p.refs);
+                p.nopromotion = e.no_promotion;
             }
             size_t nbytes = 0;
             for (auto &l : p.lines)
@@ -371,10 +420,12 @@ static void generate(const std::string &name, const fs::path &input, U base, con
             fns.push_back(p.addr);
             refs.insert(p.refs.begin(), p.refs.end());
             body.insert(body.end(), p.lines.begin(), p.lines.end());
+            nopromotion |= p.nopromotion;
             if (nbytes > opts.big)
                 break;
         }
-        std::string text = "#include \"cpu.h\"\n#include \"simd.h\"\n";
+        std::string text = std::string(nopromotion ? "// swgen: no-licm-promotion\n" : "") +
+                           "#include \"cpu.h\"\n#include \"simd.h\"\n";
         for (auto &l : body) {
             if (l.find("rt_setjmp_slot(") != std::string::npos) {
                 text += "#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n";
@@ -382,10 +433,10 @@ static void generate(const std::string &name, const fs::path &input, U base, con
             }
         }
         for (U a : refs)
-            text += "void " + fn(a) + "(Cpu *c);\n";
+            text += "void " + fn(a) + "(CPU_ARG);\n";
         for (U a : fns)
             if (e.hle.count(a))
-                text += "void " + sanitize(e.hle.at(a)) + "(Cpu *c);\n";
+                text += "void " + sanitize(e.hle.at(a)) + "(CPU_ARG);\n";
         for (size_t i = 0; i < body.size(); i++) {
             if (i)
                 text += '\n';
