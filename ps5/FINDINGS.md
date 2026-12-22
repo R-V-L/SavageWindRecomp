@@ -1837,3 +1837,8 @@ evidence; no fatal, device-loss, shader or cache error occurred during the route
 The empty `/data/savagewind/benchmark.txt` marker was removed after testing. The user's current `savagewind.ini`
 (version 7, current settings including `upscaler = off`, `upscaler_quality = native`, `perf_overlay = full`,
 `hdr = on`, `frame_rate = 60`) is preserved; no game packages, keys, saves or generated files are in the repository.
+Console cleanup after validation: `/data/savagewind/benchmark.txt`, `benchmark/`, `/data/ps5vkctl.log`, and the
+temporary `klogsrv`/`ps5vkctl` local payload files and processes/listeners were removed. The user's current
+`savagewind.ini`, `save/`, `import/`, caches, and `local/lpz_framegen-4` / `local/capturesps5` payloads remain.
+The candidate package was built from this commit with `ps5/tools/package-public-release.sh --candidate`; old
+candidate ZIPs were removed, leaving only the new candidate in the local artifacts.
