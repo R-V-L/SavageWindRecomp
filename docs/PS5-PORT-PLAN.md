@@ -958,6 +958,18 @@ High-resolution texture packs dropped into the existing overlay folder (`runtime
 the project. **Done when:** one pack loads, with GPU/flexible memory and load-time cost logged against the M6
 budget, and the frame target still holds.
 
+## 2026-12-21 — 0.7.2-beta.1 sync and startup-splash regression
+
+Synced upstream `test` at `2c87674` (`v0.7.2-beta.1`) on `ps5-sync-0.7.2`, keeping the PS5 platform,
+storage broker, overlay/sensor telemetry, dynamic resolution, cache packing and release tooling. Commit `d057e73`
+fixes a PS5 regression in 0.7.2's async present path: `QOP_PRESENT` calls `backend_present_frame()` directly, so
+the startup splash thread was no longer joined by `backend_present()` and kept presenting its 30 fps picture over
+the game. Moving `startup_splash_join()` into `backend_present_frame()` restores 60 fps and removes the swapchain
+contention/flicker. Console eboot `5736a39b…` (144,350,157 bytes); one-time on-console game-code generation 712.6 s
+with 1,097 object-cache hits, warm load 4.19 s / title ~13.5 s. Benchmark evidence:
+`ps5/evidence/opt/bench-072-fix1-hdr-on-60hz.txt` and `bench-072-fix2-user-settings.txt`; details and caveats in
+`ps5/FINDINGS.md`.
+
 ## Risks
 
 | Risk | Impact | Mitigation |

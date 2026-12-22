@@ -1788,3 +1788,52 @@ p95, render 10.39 ms, rails 151.3 W / GPU rail 63.7 W (`ps5/evidence/opt/bench-f
 Console restored again: original `savagewind.ini` byte-for-byte (`perf_overlay = full`, `start_at_continue = 0`),
 `benchmark.txt`, `benchmark/`, test shots, `/data/ps5vkctl.log`, and temporary `ps5vkctl`/`klogsrv` slots and
 listeners removed; user `local/lpz_framegen-4` and `local/capturesps5` slots kept; `save/` and `import/` untouched.
+
+## 2026-12-21 — 0.7.2-beta.1 sync, startup-splash fix and console qualification (`d057e73`)
+
+Branch `ps5-sync-0.7.2` merged upstream `test` at `2c87674` (tree-equivalent to `v0.7.2-beta.1`); the merge and PS5
+adaptation commits through `136314d` keep the port's storage broker/paths, native performance overlay and power
+monitoring, PS5 Video page/defaults, dynamic-resolution and lean-cache handling, diagnostics, keyboard/input fixes,
+cache packing, PS5 build/package/CI and view-format-lists-off default. The on-console generator was synced to 0.7.2
+and its tables regenerated; `g_fnhook` is exported and the native-history checkpoint stub keeps the shared runtime
+linkable. `runtime/nvn/vulkan/device.c` is the only runtime change after the sync.
+
+The first 0.7.2 console build (`a66df602…`, 144,350,093 bytes) generated game code in 812.9 s and precompiled shaders
+in 214.6 s, reached the title, then showed heavy image flicker and ~30 fps with every frame reporting `cause: swapchain
+acquire (~33 ms)`. The cause was PS5-specific: 0.7.2's async submission path calls `backend_present_frame()` directly
+for `QOP_PRESENT`, bypassing `backend_present()`, where the PS5 port joined the startup splash thread. The splash
+thread kept presenting its 30 fps picture over the game and contending for the five swapchain images. Commit
+`d057e73` moves `startup_splash_join()` into `backend_present_frame()`, so all present paths stop the splash before
+the first game frame.
+
+Built with `PS5_GAMECODE=console bash ps5/tools/build-game.sh`; deployed `/data/homebrew/PPSA90212/eboot.bin`
+`5736a39b107cd6b54989f18b40868fa1695c46c8adeca45b10b51f9a8bb7bef5` (144,350,157 bytes) and unchanged
+`storagebroker.elf` `61ba83fa96c9966322071be136144d5e85982367fa01cf527895f47f6137ec433` (156,536 bytes). The runtime
+change altered the export ABI digest and forced one game-code cache rebuild: object cache 1,097 hits / 0 misses,
+generation 712.585 s, link 0.611 s, `[gamecode] ready total=721.994 s`; later warm starts load the 226,005,296-byte
+image in 4.19 s and reach the title at ~13.5 s with shader precompile skipped. Host checks passed:
+`bash tools/test_ps5_triage.sh`, `python3 tools/i18n_check.py`, `make -C ps5/storagebroker host-test`.
+
+After the fix, title-screen logs held 59.9–60.0 fps with no `swapchain acquire` hitches or flicker. The console's
+display currently offers only 3840x2160 at 59.94 Hz (system HDR off while the game's Video > HDR was On, so the game
+ran HDR10 token-only with `dynamic_range=1`); the 119.88 Hz mode from the 0.7.1 baseline was not offered.
+
+Two 60 s Great Plateau camera-route benchmarks after the fix (20 s settling, HDR on, Full overlay, 59.94 Hz;
+`ps5/evidence/opt/bench-072-fix1-hdr-on-60hz.txt` and `bench-072-fix2-user-settings.txt`):
+- FSR 1 Ultra Quality, internal 2954x1662: `frames 3596 mean 16.683 ms p95 18.183 p99 18.272 max 18.5; 88.9% on
+  time; 0 hitches`; render 12.53 ms, guest 36.82 ms, GPU 8.97 ms (p95 9.27); rails 136.3 W / GPU rail 55.2 W;
+  game 59.9 fps.
+- User's current settings (upscaler off/native), internal 3840x2160: `frames 3596 mean 16.683 ms p95 18.113 p99
+  18.195 max 18.3; 88.9% on time; 0 hitches`; render 10.39 ms, guest 37.08 ms, GPU 10.76 ms (p95 11.10); rails
+  156.8 W / GPU rail 65.5 W; game 59.9 fps.
+The 0.7.1 DCC-off baseline (same 2954x1662 FSR 1 configuration, then at 119.88 Hz) was `mean 16.966 ms, 100.0% on
+time, 0 hitches; render 10.39 ms, guest 36.30 ms, GPU 10.79 ms; rails 151.3 W / GPU rail 63.7 W; game 58.9 fps`
+(`ps5/evidence/opt/bench-final-dcc-off.txt`). The display-mode change makes the power/fps comparison not
+like-for-like. 0.7.2's VSync cap at the refresh rate itself raises the rate to 59.9 fps but reports 88.9% on time
+(p95 ~18.1 ms) versus 0.7.1's under-refresh cap at 58.9 fps / 100% on time; the 0.7.2 runs have 0 hitches.
+The benchmark process exits via `exit(0)` with the pre-existing SIGSYS-on-exit kernel trace seen in prior PS5
+evidence; no fatal, device-loss, shader or cache error occurred during the route.
+
+The empty `/data/savagewind/benchmark.txt` marker was removed after testing. The user's current `savagewind.ini`
+(version 7, current settings including `upscaler = off`, `upscaler_quality = native`, `perf_overlay = full`,
+`hdr = on`, `frame_rate = 60`) is preserved; no game packages, keys, saves or generated files are in the repository.
