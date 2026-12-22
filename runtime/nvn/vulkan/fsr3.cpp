@@ -54,6 +54,9 @@ extern "C" bool vk_api12(void);  // (device.c: a Vulkan 1.2 driver, where the Fi
 extern "C" bool fsr3_available(void) { return !vk_api12(); }
 
 extern "C" void vk_wait_idle_for_contexts(void);  // (device.c)
+extern "C" bool vk_shader_fp16(void);  // (device.c)
+extern "C" void vk_pipelines_enter(void);  // (device.c)
+extern "C" void vk_pipelines_leave(void);
 
 extern "C" void fsr3_destroy(void) {
     if (!have_ctx) return;
@@ -78,8 +81,32 @@ static VKAPI_ATTR void VKAPI_CALL no_label(VkCommandBuffer cb, const VkDebugUtil
     vk_gpuprof_mark(cb, buf);
 }
 static VKAPI_ATTR void VKAPI_CALL no_label_end(VkCommandBuffer) {}
+// The first context's descriptor pool and memory in the log, each before it is made, and any of them failing (#1611:
+// an RX 580 ended the game without a word between "making the context" and its first shader)
+static bool trace;
+static PFN_vkCreateDescriptorPool real_pool;
+static PFN_vkAllocateMemory real_alloc;
+static VKAPI_ATTR VkResult VKAPI_CALL trace_pool(VkDevice dev, const VkDescriptorPoolCreateInfo *ci, const VkAllocationCallbacks *a,
+                                                 VkDescriptorPool *out) {
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < ci->poolSizeCount; i++) n += ci->pPoolSizes[i].descriptorCount;
+    if (trace) LOG("[fsr3] its descriptor pool: %u sets, %llu descriptors\n", ci->maxSets, (unsigned long long)n);
+    VkResult r = real_pool(dev, ci, a, out);
+    if (r != VK_SUCCESS) LOG("[fsr3] its descriptor pool: error %d\n", (int)r);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL trace_alloc(VkDevice dev, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a,
+                                                  VkDeviceMemory *out) {
+    const double mb = (double)ai->allocationSize / (1 << 20);
+    if (trace) LOG("[fsr3] its memory: %.2f MB of type %u\n", mb, ai->memoryTypeIndex);
+    VkResult r = real_alloc(dev, ai, a, out);
+    if (r != VK_SUCCESS) LOG("[fsr3] its memory (%.2f MB of type %u): error %d\n", mb, ai->memoryTypeIndex, (int)r);
+    return r;
+}
 static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) {
     PFN_vkVoidFunction f = vkGetDeviceProcAddr(dev, name);
+    if (f && !strcmp(name, "vkCreateDescriptorPool")) return real_pool = (PFN_vkCreateDescriptorPool)f, (PFN_vkVoidFunction)trace_pool;
+    if (f && !strcmp(name, "vkAllocateMemory")) return real_alloc = (PFN_vkAllocateMemory)f, (PFN_vkVoidFunction)trace_alloc;
     if (!f && !strcmp(name, "vkCmdBeginDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)no_label;
     if (!f && !strcmp(name, "vkCmdEndDebugUtilsLabelEXT")) return (PFN_vkVoidFunction)no_label_end;
     size_t n = strlen(name);
@@ -92,7 +119,8 @@ static PFN_vkVoidFunction VKAPI_PTR device_proc(VkDevice dev, const char *name) 
     return f;
 }
 
-static bool make_context(const Fsr3Dispatch *d) {
+// (rw x rh -> ow x oh: the largest scene and output the context takes, at least this frame's)
+static bool make_context(const Fsr3Dispatch *d, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
     fsr3_destroy();
     enum { CONTEXTS = FFX_FSR3UPSCALER_CONTEXT_COUNT + 1 };  // (+ the shared images')
     size_t n = ffxGetScratchMemorySizeVK(d->phys, CONTEXTS);
@@ -109,13 +137,18 @@ static bool make_context(const Fsr3Dispatch *d) {
     // with SAVAGEWIND_FSR3_DEBUG=1: its checks of the inputs, in the log)
     cd.flags = getenv("SAVAGEWIND_FSR3_DEBUG") ? FFX_FSR3UPSCALER_ENABLE_DEBUG_CHECKING : 0;
     if (d->dynamic_resolution) cd.flags |= FFX_FSR3UPSCALER_ENABLE_DYNAMIC_RESOLUTION;
-    cd.maxRenderSize = {d->color.width, d->color.height};
-    cd.maxUpscaleSize = {d->output.width, d->output.height};
+    cd.maxRenderSize = {rw, rh};
+    cd.maxUpscaleSize = {ow, oh};
     cd.fpMessage = message;
+    LOG("[fsr3] making the context %ux%u -> %ux%u (16-bit shaders %s)\n", rw, rh, ow, oh, vk_shader_fp16() ? "on" : "off");
+    static bool traced;
+    trace = !traced, traced = true;  // (until its shared images are made)
+    vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
     e = ffxFsr3UpscalerContextCreate(&ctx, &cd);
+    vk_pipelines_leave();
     if (e != FFX_OK) { LOG("[fsr3] ffxFsr3UpscalerContextCreate failed: 0x%08x%s\n", (unsigned)e,
                            e == FFX_ERROR_INVALID_ARGUMENT ? " (invalid argument; see binding diagnostics)" : "");
-                       scratch_free(scratch); scratch = NULL; return false; }
+                       trace = false; scratch_free(scratch); scratch = NULL; return false; }
     iface = cd.backendInterface;
     FfxFsr3UpscalerSharedResourceDescriptions sd = {};
     e = ffxFsr3UpscalerGetSharedResourceDescriptions(&ctx, &sd);
@@ -132,6 +165,7 @@ static bool make_context(const Fsr3Dispatch *d) {
         if (e == FFX_OK) ++made;
         else LOG("[fsr3] shared fpCreateResource index %d failed: 0x%08x\n", made, (unsigned)e);
     }
+    trace = false;
     if (e != FFX_OK) {
         while (made) iface.fpDestroyResource(&iface, shared[--made], shared_ctx);
         if (shared_created) iface.fpDestroyBackendContext(&iface, shared_ctx);
@@ -141,7 +175,7 @@ static bool make_context(const Fsr3Dispatch *d) {
         return false;
     }
     have_ctx = true;
-    ctx_rw = d->color.width, ctx_rh = d->color.height, ctx_ow = d->output.width, ctx_oh = d->output.height;
+    ctx_rw = rw, ctx_rh = rh, ctx_ow = ow, ctx_oh = oh;
     ctx_dynamic = d->dynamic_resolution;
     LOG("[fsr3] context created %ux%u -> %ux%u%s\n", ctx_rw, ctx_rh, ctx_ow, ctx_oh,
         ctx_dynamic ? " dynamic resolution" : "");
@@ -163,11 +197,25 @@ extern "C" bool fsr3_dispatch(const Fsr3Dispatch *d) {
     if (failed) return false;
     const char *stage = "context creation";
     try {
-    if ((!have_ctx || d->color.width != ctx_rw || d->color.height != ctx_rh || d->output.width != ctx_ow ||
-         d->output.height != ctx_oh || d->dynamic_resolution != ctx_dynamic) && !make_context(d)) {
-        failed = true;  // (no FSR 3 this run: the scene goes on with the game's own composite)
-        return false;
+    // A smaller scene or output than the context's keeps it, as fsr_api.cpp's (#1595); a larger one makes it again at
+    // the larger of both sizes (and a change of Dynamic resolution makes it again: the flag is fixed at creation)
+    bool grew = have_ctx && (d->color.width > ctx_rw || d->color.height > ctx_rh || d->output.width > ctx_ow ||
+                             d->output.height > ctx_oh);
+    bool drs_changed = have_ctx && d->dynamic_resolution != ctx_dynamic;
+    if (!have_ctx || grew || drs_changed) {
+        uint32_t rw = have_ctx && ctx_rw > d->color.width ? ctx_rw : d->color.width;
+        uint32_t rh = have_ctx && ctx_rh > d->color.height ? ctx_rh : d->color.height;
+        uint32_t ow = have_ctx && ctx_ow > d->output.width ? ctx_ow : d->output.width;
+        uint32_t oh = have_ctx && ctx_oh > d->output.height ? ctx_oh : d->output.height;
+        if (!make_context(d, rw, rh, ow, oh)) {
+            failed = true;  // (no FSR 3 this run: the scene goes on with the game's own composite)
+            return false;
+        }
     }
+    static uint32_t last_rw, last_rh, last_ow, last_oh;  // (another size than the last frame's: no history)
+    bool resized = d->color.width != last_rw || d->color.height != last_rh || d->output.width != last_ow ||
+                   d->output.height != last_oh;
+    last_rw = d->color.width, last_rh = d->color.height, last_ow = d->output.width, last_oh = d->output.height;
     stage = "resource setup";
     FfxFsr3UpscalerDispatchDescription dd = {};
     dd.commandList = ffxGetCommandListVK(d->cb);
@@ -187,7 +235,7 @@ extern "C" bool fsr3_dispatch(const Fsr3Dispatch *d) {
     dd.sharpness = d->sharpness;
     dd.frameTimeDelta = d->dt_ms;
     dd.preExposure = 1.0f;
-    dd.reset = d->reset;
+    dd.reset = d->reset || resized;
     dd.cameraNear = d->near_;
     dd.cameraFar = d->far_;
     dd.cameraFovAngleVertical = d->fov_y;

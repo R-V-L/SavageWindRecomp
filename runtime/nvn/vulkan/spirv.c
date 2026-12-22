@@ -1,6 +1,7 @@
 // GLSL -> SPIR-V: shaderc, the vertex-shader post-processing (no_contraction) and the SPIR-V disk cache. What this
 // file makes is part of every shader cache's key (vk_spirv_id: a hash of this file, from the Makefile), so it holds
 // only that step.
+#include <pthread.h>
 #include <shaderc/shaderc.h>
 #include <stdlib.h>
 #include <zlib.h>
@@ -8,11 +9,9 @@
 #include <sys/stat.h>
 
 #include "../../paths.h"
-#include "cache_pack.h"
 #include "shaders.h"
 #ifdef __PROSPERO__
 #include "../../storage_ps5.h"
-#define mkdir(path, mode) rt_storage_mkdirs(path)
 #endif
 
 #ifndef SPIRV_ID
@@ -48,7 +47,7 @@ static shaderc_shader_kind kind_of(int stage) {
 // GLSL compile (the driver's pipeline cache only covers the step after this one). <id>: this file's (vk_cache_dir_id):
 // another build's folder is removed (vk_cache_cleanup). A file: "SPZ1", the SPIR-V's word count, the SPIR-V
 // deflated (zlib; a third to a quarter of the size: the precompiled shaders of the whole game take ~0.4 GB instead
-// of 1.4). The precompilation's are entries of the folder's pack instead (cache_pack.c), the same bytes.
+// of 1.4).
 static uint64_t src_hash(const char *src, int stage) {
     // (a Vulkan 1.2 driver takes SPIR-V 1.5, not the 1.6 a 1.3 one is given: files of their own)
     uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)stage ^ (optimized(stage) ? 0x6f707400ull : 0) ^ (g_vk.api12 ? 0x31320000ull : 0);
@@ -63,38 +62,43 @@ static void spirv_path(char *path, size_t n, uint64_t h) {
     vk_cache_path(path, n, name);
 }
 
-static uint32_t *cache_load(uint64_t h, size_t *nwords) {
-    uint8_t *z = NULL;
-    size_t n = 0;
-    if (!cache_pack_read(PACK_SPIRV, h, &z, &n)) {
-        char path[512];
-        spirv_path(path, sizeof path, h);
-        FILE *f = rt_data_fopen(path, "rb");
-        if (!f) return NULL;
-        fseek(f, 0, SEEK_END);
-        long len = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        z = len > 8 && len < (64l << 20) ? malloc((size_t)len) : NULL;
-        if (z && fread(z, 1, (size_t)len, f) != (size_t)len) { free(z); z = NULL; }
-        fclose(f);
-        n = z ? (size_t)len : 0;
+// (in that folder's pack: cache_pack.h. The files by themselves are read too: earlier builds', and those of a process
+//  that found the pack taken)
+static CachePack *pack;
+static pthread_once_t pack_once = PTHREAD_ONCE_INIT;
+static void pack_init(void) { pack = vk_cache_pack("spirv", vk_cache_dir_id(vk_spirv_id())); }
+
+static uint32_t *unpack(const uint8_t *z, size_t n, size_t *nwords) {
+    uint32_t words;
+    if (n <= 8 || memcmp(z, "SPZ1", 4)) return NULL;
+    memcpy(&words, z + 4, 4);
+    uLongf len = (uLongf)words * 4;
+    uint32_t *d = words && words < (16u << 20) ? malloc(len) : NULL;
+    if (d && (uncompress((Bytef *)d, &len, z + 8, (uLong)(n - 8)) != Z_OK || len != (uLongf)words * 4 || d[0] != 0x07230203)) {
+        free(d);
+        d = NULL;
     }
-    uint32_t *d = NULL, words = 0;
-    if (z && n > 8 && !memcmp(z, "SPZ1", 4)) {
-        memcpy(&words, z + 4, 4);
-        uLongf len = (uLongf)words * 4;
-        d = words && words < (16u << 20) ? malloc(len) : NULL;
-        if (d && (uncompress((Bytef *)d, &len, z + 8, (uLong)(n - 8)) != Z_OK || len != (uLongf)words * 4 || d[0] != 0x07230203)) {
-            free(d);
-            d = NULL;
-        }
-    }
-    free(z);
     if (d) *nwords = words;
     return d;
 }
 
+static uint32_t *cache_load(uint64_t h, size_t *nwords) {
+    pthread_once(&pack_once, pack_init);
+    size_t n;
+    uint8_t *z = cache_pack_get(pack, h, &n);
+    uint32_t *d = z ? unpack(z, n, nwords) : NULL;
+    free(z);
+    if (d) return d;
+    char path[512];
+    spirv_path(path, sizeof path, h);
+    z = vk_cache_file_read(path, &n);
+    d = z ? unpack(z, n, nwords) : NULL;
+    free(z);
+    return d;
+}
+
 static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
+    pthread_once(&pack_once, pack_init);
     uLongf zn = compressBound((uLong)(nwords * 4));
     uint8_t *z = malloc(8 + zn);
     if (!z) return;
@@ -102,33 +106,21 @@ static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
     uint32_t w = (uint32_t)nwords;
     memcpy(z + 4, &w, 4);
     bool ok = compress2(z + 8, &zn, (const Bytef *)spv, (uLong)(nwords * 4), 1) == Z_OK;  // (fast: stores happen at draws too)
-    if (!ok || cache_pack_add(PACK_SPIRV, h, z, 8 + zn)) {
-        free(z);
-        return;
-    }
-    static int made;
-    char path[512], tmp[540], name[96];
-    if (!made) {
-        made = 1;
-        vk_cache_path(path, sizeof path, "spirv");
-        mkdir(path, 0755);
-        snprintf(name, sizeof name, "spirv/%s", vk_cache_dir_id(vk_spirv_id()));
-        vk_cache_path(path, sizeof path, name);
-        mkdir(path, 0755);
-    }
-    spirv_path(path, sizeof path, h);
+    if (ok && !cache_pack_put(pack, h, z, 8 + zn)) {
+        char path[512];
+        spirv_path(path, sizeof path, h);
 #ifdef __PROSPERO__
-    (void)tmp;
-    rt_storage_replace(path, z, 8 + zn);
-    free(z);
+        rt_storage_replace(path, z, 8 + zn);
 #else
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)&made ^ (unsigned long long)(uintptr_t)spv);
-    FILE *f = fopen(tmp, "wb");
-    ok = f && fwrite(z, 1, 8 + zn, f) == 8 + zn;
-    if (f && fclose(f)) ok = false;
-    free(z);
-    if (f && (!ok || rename(tmp, path) != 0)) remove(tmp);  // (another thread may have stored it first)
+        char tmp[540];
+        snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)spv);
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(z, 1, 8 + zn, f) == 8 + zn;
+        if (f && fclose(f)) ok = false;
+        if (f && (!ok || rename(tmp, path) != 0)) remove(tmp);  // (another thread may have stored it first)
 #endif
+    }
+    free(z);
 }
 
 // Vertex shaders: every float add/sub/mul/div/fma gets NoContraction, so no compiler fuses or splits them. Depth
@@ -192,12 +184,17 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
 // driver optimises anyway. SAVAGEWIND_VK_OPT=1 turns it back on (experiments).
 // The SPIR-V of src in the disk cache (compiled now if missing): 0 it was there, 1 compiled, -1 failed.
 int vk_spirv_ensure(const char *src, int stage) {
-    uint64_t h = src_hash(src, stage);
     char path[512];
+    uint64_t h = src_hash(src, stage);
     spirv_path(path, sizeof path, h);
     struct stat st;
-    if (!getenv("SAVAGEWIND_VK_NO_SPIRV_CACHE") && (cache_pack_has(PACK_SPIRV, h) || (!rt_data_stat(path, &st) && st.st_size > 20)))
-        return 0;
+    pthread_once(&pack_once, pack_init);
+#ifdef __PROSPERO__
+    bool exists = !rt_data_stat(path, &st) && st.st_size > 20;
+#else
+    bool exists = !stat(path, &st) && st.st_size > 20;
+#endif
+    if (!getenv("SAVAGEWIND_VK_NO_SPIRV_CACHE") && (cache_pack_has(pack, h) || exists)) return 0;
     size_t n = 0;
     uint32_t *spv = vk_glsl_to_spirv(src, stage, "precompile", &n);
     free(spv);

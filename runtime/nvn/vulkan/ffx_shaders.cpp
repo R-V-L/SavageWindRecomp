@@ -27,8 +27,15 @@ extern "C" FfxErrorCode ffxGetPermutationBlobByIndex(FfxEffect effect, FfxPass p
     }
 #endif
     if (effect == FFX_EFFECT_FSR3UPSCALER && pass < FFX_FSR3UPSCALER_PASS_COUNT && ffx_fu_blobs[0][pass].data) {
-        int half = (options & FU_PERM_FP16) && vk_shader_fp16();
+        // (never for the luma and shading-change pyramids: the SDK's 16-bit SPD callbacks for them are stubs that load
+        // zeros and store nothing, so those blobs wrote neither pyramid on any GPU with 16-bit floats, and their f16
+        // quad swaps were the last pipelines compiled before an RX 580 died making the context, #1611)
+        int half = (options & FU_PERM_FP16) && vk_shader_fp16() && pass != FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID &&
+                   pass != FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID;
         memcpy(out, &ffx_fu_blobs[half][pass], sizeof *out);
+        static bool logged[FFX_FSR3UPSCALER_PASS_COUNT];  // (the pass being made, in case the driver dies compiling it)
+        if (!logged[pass]) logged[pass] = true, fprintf(stderr, "[fsr3] pass %d: %d-bit shader, %u bytes\n", (int)pass,
+                                                         half ? 16 : 32, (unsigned)out->size);
         return FFX_OK;
     }
     fprintf(stderr, "[ffx] ffxGetPermutationBlobByIndex: no shader for effect %d pass %d options 0x%x\n",

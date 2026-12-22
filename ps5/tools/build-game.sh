@@ -84,6 +84,8 @@ mkdir -p "$gen/inc"
 python3 ps5/tools/gen-vk-globals.py "$radv/include/vulkan/vulkan_core.h" "$gen/vk_globals.c"
 LC_ALL=C tr -d '\r' < third_party/smaa/SMAA.hlsl | LC_ALL=C tr '\200-\377' '?' |
     sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/\\n"/' > "$gen/inc/smaa_hlsl.inc"
+# The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
+od -An -v -tx1 runtime/data/game_files_1.9.0.bin | sed -e 's/^ *//' -e 's/ *$//' -e '/^$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$/,/' > "$gen/inc/game_files_1.9.0.inc"
 # The shader caches' ids, as the Makefile computes them (TRANSLATOR_ID, SPIRV_ID): caches survive a rebuild
 translator_id=$(cat runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h | sha256sum | cut -c1-16)
 spirv_id=$(sha256sum < runtime/nvn/vulkan/spirv.c | cut -c1-16)
@@ -154,6 +156,9 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/quick_inventory_sort.c runtime/quick_replace.c runtime/rupees.c runtime/shrine_sensor.c runtime/sure_footed.c \
     runtime/menu_wrap.c \
     runtime/ui_layout.c runtime/weather.c \
+    runtime/achievements_autosave.c runtime/benchopt.c runtime/codemods.c runtime/equip_set.c runtime/event_flow.c \
+    runtime/game_file_check.c runtime/korok_sensor.c runtime/map_stamps.c runtime/texture_retry.c \
+    runtime/tilinkbeats.c runtime/tilinkbeats_cycle.c runtime/tilinkbeats_fm.c runtime/tilinkbeats_media.c \
     runtime/benchmark_ps5.c runtime/dispatch.c runtime/fnprof.c runtime/frametime.c runtime/ipc.c runtime/kernel.c \
     runtime/loader.c runtime/imageload.c \
     runtime/platform/paths_ps5.c runtime/settings.c runtime/language.c runtime/sampler.c runtime/storage_ps5.c \
@@ -169,17 +174,18 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/nvn/astc.c runtime/nvn/cmdbuf.c runtime/nvn/formats.c runtime/nvn/objects.c runtime/nvn/output_scale.c \
     runtime/nvn/text_upscale.c \
     runtime/nvn/shader_archive.c runtime/nvn/smaa_data.c runtime/nvn/tegra.c runtime/nvn/maxwell/translate.c \
-    runtime/nvn/vulkan/benchmark_load.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/device.c runtime/nvn/vulkan/exec.c runtime/nvn/vulkan/textures.c \
+    runtime/nvn/vulkan/benchmark_load.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/contact.c runtime/nvn/vulkan/device.c runtime/nvn/vulkan/exec.c runtime/nvn/vulkan/exec_desc.c runtime/nvn/vulkan/exec_memory.c runtime/nvn/vulkan/textures.c \
     runtime/nvn/vulkan/cascade_blend.c runtime/nvn/vulkan/dlss.c runtime/nvn/vulkan/exec_copy.c runtime/nvn/vulkan/exec_feedback.c \
-    runtime/nvn/vulkan/hdr.c runtime/nvn/vulkan/hdr_psycho.c runtime/nvn/vulkan/raytrace.c runtime/nvn/vulkan/rt_spike.c \
-    runtime/nvn/vulkan/xess.cpp \
+    runtime/nvn/vulkan/hdr.c runtime/nvn/vulkan/hdr_psycho.c runtime/nvn/vulkan/raytrace.c runtime/nvn/vulkan/reflex.c runtime/nvn/vulkan/rt_spike.c \
+    runtime/nvn/vulkan/textrack.c runtime/nvn/vulkan/xess.cpp \
     runtime/nvn/vulkan/shaders.c runtime/nvn/vulkan/spirv.c runtime/nvn/vulkan/precompile.c \
     runtime/nvn/vulkan/rprof.c runtime/nvn/vulkan/vram.c \
-    runtime/nvn/vulkan/record.c runtime/nvn/vulkan/vma.cpp runtime/nvn/vulkan/mvec.c runtime/nvn/vulkan/fsr3.cpp runtime/nvn/vulkan/ffx_shaders.cpp \
+    runtime/nvn/vulkan/record.c runtime/nvn/vulkan/vma.cpp runtime/nvn/vulkan/mvec.c runtime/nvn/vulkan/fsr3.cpp runtime/nvn/vulkan/ffx_shaders.cpp runtime/nvn/vulkan/fsr_passes.cpp \
     runtime/nvn/vulkan/mihawk.cpp "${mh_sources[@]}" "${ffx_sources[@]}" \
     runtime/services/acc.c runtime/services/am.c runtime/services/archive.c runtime/services/audio.c \
     runtime/services/fs.c runtime/services/formats.c runtime/services/hid_set.c runtime/services/nfp.c \
-    runtime/services/misc.c runtime/services/time.c runtime/services/test_warp.c | tee /dev/stderr | tail -n 1)
+    runtime/services/misc.c runtime/services/native_save_history.c runtime/services/save_convert.c runtime/services/time.c \
+    runtime/services/test_warp.c runtime/update_crypto.c | tee /dev/stderr | tail -n 1)
 cp "$broker" "$app/storagebroker.elf"
 # The button prompts' label font (runtime/nvn/glyphs.c: rt_resource, /app0), with its licence
 cp third_party/fonts/FiraSans/FiraSans-SemiBold.ttf "$app/FiraSans-SemiBold.ttf"

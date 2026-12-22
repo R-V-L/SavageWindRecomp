@@ -59,6 +59,8 @@ int glyphs_letter_index(int btn);
 int glyphs_console(void);
 // Active controller family for button prompts (0 Nintendo/Switch, 1 Xbox, 2 PlayStation, 3 Steam Deck).
 int glyphs_pad_family(void);
+// The icons the prompts show now (ICONS_*, never ICONS_AUTO): Button icons' choice, or on Automatic the device in use
+int glyphs_icons(void);
 
 // ---- PS5's 4K text/UI reconstruction (runtime/nvn/player_font.c, text_reconstruct.h)
 // Register text sheets and cell geometry parsed from one user-supplied Switch BFFNT.

@@ -26,7 +26,6 @@
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 
 
-
 // ---- contexts
 enum { R_OF_VECTOR, R_OF_SCD, R_DILATED_DEPTH, R_DILATED_MV = R_DILATED_DEPTH + 2, R_PREV_DEPTH = R_DILATED_MV + 2,
        R_COUNT = R_PREV_DEPTH + 2 };
@@ -106,6 +105,9 @@ static bool fits(const FgConfig *made, const FgConfig *c) {
            c->render_w <= made->render_w && c->render_h <= made->render_h;
 }
 
+extern "C" void vk_pipelines_enter(void);  // (device.c)
+extern "C" void vk_pipelines_leave(void);
+
 static bool create(const FgConfig *c) {
     g.cfg = *c;
     if (g.cfg.render_w < c->display_w) g.cfg.render_w = c->display_w;
@@ -166,9 +168,14 @@ extern "C" bool fg_dispatch(VkCommandBuffer cb, const FgConfig *c, const FgFrame
         g_fg_vk.wait_idle();
         fg_destroy();
     }
-    if (!g.live && !create(c)) {
-        fg_destroy();
-        return false;
+    if (!g.live) {
+        vk_pipelines_enter();  // (it makes its pipelines: device.c cache_gate)
+        bool made = create(c);
+        vk_pipelines_leave();
+        if (!made) {
+            fg_destroy();
+            return false;
+        }
     }
     FfxCommandList cl = ffxGetCommandListVK(cb);
     g.toggle ^= 1;

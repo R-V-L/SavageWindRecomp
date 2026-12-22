@@ -1,364 +1,268 @@
-// Shader cache packs (cache_pack.h): what the shader precompilation (precompile.c) translates and compiles, in two
-// files per cache folder instead of one file per shader - precompiled.pack (the entries' bytes one after another) and
-// precompiled.idx (each entry's key, offset and size) in cache/xlate/<id>/ and cache/spirv/<id>/. An entry holds the
-// bytes its single file would (shaders.c xlate_load, spirv.c cache_load read both the same way and check them the
-// same way), so a damaged or missing pack only means misses. Shaders translated while playing still get files of
-// their own.
-//
-// Why: making a file costs 11-15 ms on the PS5's /data whatever its size, through the storage broker one request at a
-// time (ps5/FINDINGS.md 2026-10-27, "Root payload and storage broker": 64 KiB create/write/close 11.0 ms, durable
-// replacement 15.5 ms), and the first start's precompilation made ~27,000 of them: its translation step took 370 s
-// where the same work takes 47 s of CPU on 7 threads of the host. The packs are written in 8 MiB appends by a thread
-// of their own (27 MiB/s through the broker: ~600 MB in ~25 s, while the workers translate).
-#include <fcntl.h>
+#include "cache_pack.h"
+
 #include <pthread.h>
-#include <stdatomic.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
+
+#ifdef __PROSPERO__
+#include "../../paths.h"
+#include "../../storage_ps5.h"
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#include "../../paths.h"
-#include "../../rt.h"
-#include "cache_pack.h"
-#include "shaders.h"
-#ifdef __PROSPERO__
-#include "../../storage_ps5.h"
-#define mkdir(path, mode) rt_storage_mkdirs(path)
+// PS5: files live under the storage broker's data root. The title can read absolute host paths directly; creation
+// and every write go through the broker (rt_storage_*); writes are appended at explicit offsets.
+typedef struct PackFile { char rel[512], host[1024]; bool host_ok; } *File;
+#define NO_FILE ((File)0)
+static File file_open(const char *path) {
+    if (!path || strlen(path) >= sizeof(((struct PackFile *)0)->rel)) return NO_FILE;
+    struct PackFile *f = calloc(1, sizeof *f);
+    if (!f) return NO_FILE;
+    snprintf(f->rel, sizeof f->rel, "%s", path);
+    f->host_ok = rt_data_path(path, f->host, sizeof f->host);
+    struct stat st;
+    if (!f->host_ok || stat(f->host, &st) != 0) {
+        // (create without truncating an existing pack)
+        int r = rt_data_path(path, f->host, sizeof f->host) && stat(f->host, &st) == 0 ? 0 : -1;
+        if (r != 0) r = rt_storage_create(path);
+        if (r != 0) { free(f); return NO_FILE; }
+    }
+    return f;
+}
+static void file_close(File f) { free(f); }
+static uint64_t file_size(File f) {
+    struct stat st;
+    if (f && f->host_ok && stat(f->host, &st) == 0) return (uint64_t)st.st_size;
+    uint64_t n = 0;
+    return f && rt_storage_stat(f->rel, &n) == 0 ? n : 0;
+}
+static bool file_at(File f, void *data, size_t n, uint64_t at, bool write) {
+    if (!f) return false;
+    if (write) return rt_storage_write(f->rel, data, n, at) == (ssize_t)n;
+    if (!f->host_ok) return rt_storage_read(f->rel, data, n, at) == (ssize_t)n;
+    int fd = open(f->host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    size_t done = 0;
+    bool ok = true;
+    while (done < n) {
+        ssize_t k = pread(fd, (char *)data + done, n - done, (off_t)(at + done));
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) { ok = false; break; }
+        done += (size_t)k;
+    }
+    close(fd);
+    return ok;
+}
+static bool file_lock(File f) { (void)f; return true; }  // (the title has one process on the console)
+#elif defined(_WIN32)
+#include <windows.h>
+#include <winioctl.h>
+typedef HANDLE File;
+#define NO_FILE INVALID_HANDLE_VALUE
+// (shared for everything, deleting too: emptying the caches must work with the game open)
+static File file_open(const char *path) {
+    return CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+static void file_close(File f) { CloseHandle(f); }
+static uint64_t file_size(File f) { LARGE_INTEGER s; return GetFileSizeEx(f, &s) ? (uint64_t)s.QuadPart : 0; }
+static bool file_at(File f, void *data, size_t n, uint64_t at, bool write) {
+    OVERLAPPED o = {.Offset = (DWORD)at, .OffsetHigh = (DWORD)(at >> 32)};
+    DWORD done = 0;
+    return (write ? WriteFile(f, data, (DWORD)n, &done, &o) : ReadFile(f, data, (DWORD)n, &done, &o)) && done == n;
+}
+// (a byte far past the end: a lock on Windows keeps others from reading what it covers)
+static bool file_lock(File f) {
+    OVERLAPPED o = {.Offset = 0xFFFFFFF0u, .OffsetHigh = 0x7FFFFFFF};
+    return LockFileEx(f, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o) != 0;
+}
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef int File;
+#define NO_FILE (-1)
+static File file_open(const char *path) { return open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644); }
+static void file_close(File f) { close(f); }
+static uint64_t file_size(File f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+static bool file_at(File f, void *data, size_t n, uint64_t at, bool write) {
+    for (size_t done = 0; done < n;) {
+        ssize_t k = write ? pwrite(f, (char *)data + done, n - done, (off_t)(at + done)) : pread(f, (char *)data + done, n - done, (off_t)(at + done));
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        done += (size_t)k;
+    }
+    return true;
+}
+static bool file_lock(File f) { return flock(f, LOCK_EX | LOCK_NB) == 0; }
 #endif
-#ifndef O_BINARY
-#define O_BINARY 0
-#endif
 
-typedef struct { uint64_t key, off; uint32_t size, pad; } PackEntry;
-typedef struct { char magic[4]; uint32_t version, count, pad; uint64_t bytes; } PackIndexHeader;
-#define PACK_VERSION 1
-#define PACK_BUFFER (8u << 20)  // bytes an append takes
-#define PACK_QUEUE 4             // appends waiting at most (the adders wait beyond that)
+// pack.idx: these, written once their bytes are in pack.bin. sum covers the fields before it, crc the bytes: what a
+// power cut left half written is told from both, whatever order the disk took them in.
+typedef struct { uint64_t id, at; uint32_t size, crc, zero, sum; } Entry;
+#define SIZE_LIMIT (64u << 20)
 
-typedef struct {
-    bool loaded;
-    PackEntry *tab;           // open addressing by key; size 0: free
-    uint32_t cap, n;
-    uint64_t bytes;           // the pack's bytes the index covers (written, readable)
-    int fd;                   // the pack, for reads (-1: not open)
-    // writing (cache_pack_begin .. cache_pack_end)
-    uint64_t end;             // where the next entry added goes
-    uint8_t *buf;
-    size_t buf_n, buf_cap;
-    PackEntry *pend;          // the entries in buf
-    uint32_t npend, cap_pend;
-    bool failed;              // an append failed: no more adds (the callers write files of their own)
-} Pack;
+struct CachePack {
+    File bin, idx;
+    bool writer;
+    pthread_mutex_t m;
+    uint64_t end, idx_end;
+    Entry *tab;  // (open addressing, size 0: free)
+    size_t cap, n;
+};
 
-typedef struct Job { int kind; uint8_t *data; size_t n; PackEntry *e; uint32_t ne; struct Job *next; } Job;
+static uint32_t sum_of(const Entry *e) { return (uint32_t)crc32(0x53575031u, (const Bytef *)e, offsetof(Entry, sum)); }
 
-static Pack g_pack[PACK_KINDS];
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
-static Job *g_head, *g_tail;
-static int g_queued;
-static bool g_busy, g_stop, g_writing;
-static pthread_t g_writer;
-
-static void pack_path(int kind, const char *leaf, char *out, size_t n) {
-    char name[96];
-    if (kind == PACK_XLATE) snprintf(name, sizeof name, "xlate/%s%s%s", vk_cache_dir_id(maxwell_translator_id()), *leaf ? "/" : "", leaf);
-    else snprintf(name, sizeof name, "spirv/%s%s%s", vk_cache_dir_id(vk_spirv_id()), *leaf ? "/" : "", leaf);
-    vk_cache_path(out, n, name);
+static Entry *slot_of(Entry *tab, size_t cap, uint64_t id) {
+    size_t i = (size_t)((id * 0x9E3779B97F4A7C15ull) >> 20) & (cap - 1);
+    while (tab[i].size && tab[i].id != id) i = (i + 1) & (cap - 1);
+    return &tab[i];
 }
 
-static void tab_put(Pack *p, PackEntry e) {  // (g_lock held)
+static bool tab_put(CachePack *p, const Entry *e) {
     if ((p->n + 1) * 2 > p->cap) {
-        uint32_t cap = p->cap ? p->cap * 2 : 1u << 14;
-        PackEntry *t = calloc(cap, sizeof *t);
-        if (!t) return;
-        for (uint32_t i = 0; i < p->cap; i++) {
-            if (!p->tab[i].size) continue;
-            uint32_t j = (uint32_t)p->tab[i].key & (cap - 1);
-            while (t[j].size) j = (j + 1) & (cap - 1);
-            t[j] = p->tab[i];
-        }
+        size_t cap = p->cap ? p->cap * 2 : 1 << 12;
+        Entry *t = calloc(cap, sizeof *t);
+        if (!t) return false;
+        for (size_t i = 0; i < p->cap; i++)
+            if (p->tab[i].size) *slot_of(t, cap, p->tab[i].id) = p->tab[i];
         free(p->tab);
         p->tab = t;
         p->cap = cap;
     }
-    uint32_t j = (uint32_t)e.key & (p->cap - 1);
-    for (; p->tab[j].size; j = (j + 1) & (p->cap - 1))
-        if (p->tab[j].key == e.key) { p->tab[j] = e; return; }  // (the newer one)
-    p->tab[j] = e;
-    p->n++;
-}
-
-static const PackEntry *tab_find(const Pack *p, uint64_t key) {
-    if (!p->cap) return NULL;
-    for (uint32_t j = (uint32_t)key & (p->cap - 1); p->tab[j].size; j = (j + 1) & (p->cap - 1))
-        if (p->tab[j].key == key) return &p->tab[j];
-    return NULL;
-}
-
-static void tab_clear(Pack *p) {
-    free(p->tab);
-    p->tab = NULL;
-    p->cap = p->n = 0;
-    p->bytes = 0;
-}
-
-// The index, once (g_lock held): entries past the pack's end, or an index that doesn't match its pack, are dropped
-static void pack_load(int kind) {
-    Pack *p = &g_pack[kind];
-    if (p->loaded) return;
-    p->loaded = true;
-    p->fd = -1;
-    char path[512];
-    pack_path(kind, "precompiled.idx", path, sizeof path);
-    FILE *f = rt_data_fopen(path, "rb");
-    if (!f) return;
-    PackIndexHeader h;
-    struct stat st;
-    char pack[512];
-    pack_path(kind, "precompiled.pack", pack, sizeof pack);
-    bool ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "SWPK", 4) && h.version == PACK_VERSION &&
-              !rt_data_stat(pack, &st) && (uint64_t)st.st_size >= h.bytes;
-    PackEntry e;
-    for (uint32_t i = 0; ok && i < h.count && fread(&e, sizeof e, 1, f) == 1; i++)
-        if (e.size && e.off + e.size <= h.bytes) tab_put(p, e);
-    fclose(f);
-    if (ok) p->bytes = h.bytes;
-    else tab_clear(p);
-}
-
-bool cache_pack_has(int kind, uint64_t key) {
-    pthread_mutex_lock(&g_lock);
-    pack_load(kind);
-    bool has = tab_find(&g_pack[kind], key) != NULL;
-    pthread_mutex_unlock(&g_lock);
-    return has;
-}
-
-bool cache_pack_read(int kind, uint64_t key, uint8_t **data, size_t *size) {
-    Pack *p = &g_pack[kind];
-    pthread_mutex_lock(&g_lock);
-    pack_load(kind);
-    const PackEntry *e = tab_find(p, key);
-    PackEntry got = e ? *e : (PackEntry){0};
-    if (e && p->fd < 0) {
-        char path[512], host[1024];
-        pack_path(kind, "precompiled.pack", path, sizeof path);
-        if (rt_data_path(path, host, sizeof host)) p->fd = open(host, O_RDONLY | O_BINARY);
-    }
-    int fd = p->fd;
-    pthread_mutex_unlock(&g_lock);
-    if (!got.size || fd < 0) return false;
-    uint8_t *d = malloc(got.size);
-    if (!d || pread(fd, d, got.size, (off_t)got.off) != (ssize_t)got.size) {
-        free(d);
-        return false;
-    }
-    *data = d;
-    *size = got.size;
+    Entry *s = slot_of(p->tab, p->cap, e->id);
+    if (!s->size) p->n++;
+    *s = *e;
     return true;
 }
 
-// ---- writing
-static bool append(int kind, const uint8_t *data, size_t n) {
-    char path[512];
-    pack_path(kind, "precompiled.pack", path, sizeof path);
-#ifdef __PROSPERO__
-    return rt_storage_append(path, data, n) == 0;
-#else
-    FILE *f = fopen(path, "ab");
-    bool ok = f && fwrite(data, 1, n, f) == n;
-    if (f && fclose(f)) ok = false;
-    return ok;
-#endif
+CachePack *cache_pack_open(const char *dir) {
+    char path[1200];
+    CachePack *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    snprintf(path, sizeof path, "%s/pack.bin", dir);
+    p->bin = file_open(path);
+    snprintf(path, sizeof path, "%s/pack.idx", dir);
+    p->idx = file_open(path);
+    if (p->bin == NO_FILE || p->idx == NO_FILE) {
+        if (p->bin != NO_FILE) file_close(p->bin);
+        if (p->idx != NO_FILE) file_close(p->idx);
+        free(p);
+        return NULL;
+    }
+    pthread_mutex_init(&p->m, NULL);
+    p->writer = file_lock(p->idx);  // (before the index is read: nothing is added to it after)
+    p->end = file_size(p->bin);
+    size_t n = (size_t)(file_size(p->idx) / sizeof(Entry));
+    p->idx_end = (uint64_t)n * sizeof(Entry);  // (half an entry at the end: written over)
+    Entry *e = n ? malloc(n * sizeof *e) : NULL;
+    if (n && e && file_at(p->idx, e, n * sizeof *e, 0, false))
+        for (size_t i = 0; i < n; i++)
+            if (e[i].size && e[i].size <= SIZE_LIMIT && e[i].sum == sum_of(&e[i]) && e[i].at + e[i].size <= p->end) tab_put(p, &e[i]);
+    free(e);
+    return p;
 }
 
-static void *writer(void *arg) {
-    (void)arg;
-    pthread_mutex_lock(&g_lock);
-    for (;;) {
-        while (!g_head && !g_stop) pthread_cond_wait(&g_cond, &g_lock);
-        if (!g_head) break;
-        Job *j = g_head;
-        g_head = j->next;
-        if (!g_head) g_tail = NULL;
-        g_busy = true;
-        Pack *p = &g_pack[j->kind];
-        bool skip = p->failed || (j->ne && j->e[0].off != p->bytes);
-        pthread_mutex_unlock(&g_lock);
-        bool ok = !skip && append(j->kind, j->data, j->n);
-        pthread_mutex_lock(&g_lock);
-        if (ok) {
-            for (uint32_t i = 0; i < j->ne; i++) tab_put(p, j->e[i]);
-            p->bytes += j->n;
-        } else if (!p->failed) {
-            p->failed = true;
-            LOG("[precompile] writing %s's pack failed: its entries go to files of their own from here\n",
-                j->kind == PACK_XLATE ? "the translations" : "the SPIR-V");
-        }
-        free(j->data);
-        free(j->e);
-        free(j);
-        g_queued--;
-        g_busy = false;
-        pthread_cond_broadcast(&g_cond);
+static bool find(CachePack *p, uint64_t id, Entry *e) {
+    pthread_mutex_lock(&p->m);
+    bool ok = p->cap != 0;
+    if (ok) *e = *slot_of(p->tab, p->cap, id), ok = e->size != 0;
+    pthread_mutex_unlock(&p->m);
+    return ok;
+}
+
+bool cache_pack_has(CachePack *p, uint64_t id) {
+    Entry e;
+    return p && find(p, id, &e) && e.crc != 0;
+}
+
+uint8_t *cache_pack_get(CachePack *p, uint64_t id, size_t *n) {
+    Entry e;
+    if (!p || !find(p, id, &e) || !e.crc) return NULL;
+    uint8_t *d = malloc(e.size);
+    if (d && file_at(p->bin, d, e.size, e.at, false) && (uint32_t)(crc32(0, d, e.size) | 1) == e.crc) {
+        *n = e.size;
+        return d;
     }
-    pthread_mutex_unlock(&g_lock);
+    if (d) {  // (damaged: not there any more, so that it is made and stored again)
+        pthread_mutex_lock(&p->m);
+        Entry *s = slot_of(p->tab, p->cap, id);
+        if (s->at == e.at) s->crc = 0;  // (0: forgotten. A stored crc is odd)
+        pthread_mutex_unlock(&p->m);
+    }
+    free(d);
     return NULL;
 }
 
-static void enqueue(int kind) {  // (g_lock held) what buf holds, to be appended
-    Pack *p = &g_pack[kind];
-    if (!p->buf_n) return;
-    Job *j = malloc(sizeof *j);
-    if (!j) { p->failed = true; return; }
-    *j = (Job){kind, p->buf, p->buf_n, p->pend, p->npend, NULL};
-    p->buf = NULL;
-    p->buf_n = p->buf_cap = 0;
-    p->pend = NULL;
-    p->npend = p->cap_pend = 0;
-    if (g_tail) g_tail->next = j;
-    else g_head = j;
-    g_tail = j;
-    g_queued++;
-    pthread_cond_broadcast(&g_cond);
-}
-
-void cache_pack_begin(void) {
-    pthread_mutex_lock(&g_lock);
-    for (int k = 0; k < PACK_KINDS; k++) {
-        Pack *p = &g_pack[k];
-        pack_load(k);
-        char dir[512], pack[512], idx[512];
-        pack_path(k, "", dir, sizeof dir);
-        pack_path(k, "precompiled.pack", pack, sizeof pack);
-        pack_path(k, "precompiled.idx", idx, sizeof idx);
-        struct stat st;
-        bool keep = p->bytes && !rt_data_stat(pack, &st) && (uint64_t)st.st_size == p->bytes;
-        p->failed = false;
-        if (!keep) {  // (an interrupted run's tail, or nothing yet: started over)
-            tab_clear(p);
-#ifdef __PROSPERO__
-            rt_storage_unlink(idx);
-            rt_storage_mkdirs(dir);
-            p->failed = rt_storage_create(pack) != 0;
-#else
-            remove(idx);
-            char parent[512];
-            snprintf(parent, sizeof parent, "%s", dir);
-            char *slash = strrchr(parent, '/');
-            if (slash) *slash = 0, mkdir(parent, 0755);
-            mkdir(dir, 0755);
-            FILE *f = fopen(pack, "wb");
-            p->failed = !f;
-            if (f) fclose(f);
-#endif
-        }
-        p->end = p->bytes;
-        if (p->failed) LOG("[precompile] %s: can't be made, entries go to files of their own\n", pack);
-    }
-    g_stop = false;
-    g_writing = pthread_create(&g_writer, NULL, writer, NULL) == 0;
-    pthread_mutex_unlock(&g_lock);
-}
-
-static _Atomic uint32_t g_refused[PACK_KINDS];
-static const char *g_refusal[PACK_KINDS];  // the first refusal's reason
-
-static bool refuse(int kind, const char *why) {
-    if (atomic_fetch_add(&g_refused[kind], 1) == 0) g_refusal[kind] = why;
-    return false;
-}
-
-bool cache_pack_add(int kind, uint64_t key, const void *data, size_t n) {
-    if (!__atomic_load_n(&g_writing, __ATOMIC_ACQUIRE)) return false;  // (not precompiling: a file of its own)
-    if (kind < 0 || kind >= PACK_KINDS) return false;
-    if (!n || n > UINT32_MAX) return refuse(kind, "size");
-    Pack *p = &g_pack[kind];
-    pthread_mutex_lock(&g_lock);
-    bool ok = g_writing && !p->failed;
-    if (!ok) refuse(kind, p->failed ? "the pack failed" : "writing ended");
-    if (ok && p->buf_n + n > p->buf_cap) {
-        size_t cap = p->buf_cap ? p->buf_cap : PACK_BUFFER;
-        while (cap < p->buf_n + n) cap *= 2;
-        uint8_t *b = realloc(p->buf, cap);
-        if (b) p->buf = b, p->buf_cap = cap;
-        else ok = refuse(kind, "no memory for the buffer");
-    }
-    if (ok && p->npend == p->cap_pend) {
-        uint32_t cap = p->cap_pend ? p->cap_pend * 2 : 1024;
-        PackEntry *e = realloc(p->pend, sizeof *e * cap);
-        if (e) p->pend = e, p->cap_pend = cap;
-        else ok = refuse(kind, "no memory for the entries");
-    }
-    if (ok) {
-        memcpy(p->buf + p->buf_n, data, n);
-        p->buf_n += n;
-        p->pend[p->npend++] = (PackEntry){key, p->end, (uint32_t)n, 0};
-        p->end += n;
-        if (p->buf_n >= PACK_BUFFER) {
-            enqueue(kind);
-            while (g_queued >= PACK_QUEUE) pthread_cond_wait(&g_cond, &g_lock);
-        }
-    }
-    pthread_mutex_unlock(&g_lock);
+bool cache_pack_put(CachePack *p, uint64_t id, const void *data, size_t n) {
+    if (!p || !p->writer || !n || n > SIZE_LIMIT) return false;
+    Entry e = {.id = id, .size = (uint32_t)n, .crc = (uint32_t)(crc32(0, data, (uInt)n) | 1)};
+    pthread_mutex_lock(&p->m);
+    e.at = p->end;
+    e.sum = sum_of(&e);
+    bool ok = file_at(p->bin, (void *)data, n, e.at, true) && file_at(p->idx, &e, sizeof e, p->idx_end, true) && tab_put(p, &e);
+    if (ok) p->end += n, p->idx_end += sizeof e;  // (else the next one goes over it: a full disk)
+    pthread_mutex_unlock(&p->m);
     return ok;
 }
 
-void cache_pack_flush(void) {
-    pthread_mutex_lock(&g_lock);
-    for (int k = 0; k < PACK_KINDS; k++) enqueue(k);
-    while (g_writing && (g_head || g_busy)) pthread_cond_wait(&g_cond, &g_lock);
-    pthread_mutex_unlock(&g_lock);
+// The entries are read one at a time where they are needed, scattered over the file: from a hard drive whose cache
+// is empty (the first start after the PC starts) each read is a seek of ~10 ms. Read in file order instead, the drive
+// gives the whole file at its full speed. The bytes pass through a buffer, nothing is kept here.
+uint64_t cache_pack_read_ahead(const char *dir) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/pack.bin", dir);
+#ifdef _WIN32
+    File f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+#else
+    File f = open(path, O_RDONLY | O_CLOEXEC);
+#endif
+    if (f == NO_FILE) return 0;
+    uint64_t end = file_size(f), at = 0;
+    const size_t chunk = 4u << 20;
+    uint8_t *buf = malloc(chunk);
+    while (buf && at < end) {
+        size_t n = end - at < chunk ? (size_t)(end - at) : chunk;
+        if (!file_at(f, buf, n, at, false)) break;
+        at += n;
+    }
+    free(buf);
+    file_close(f);
+    return at;
 }
 
-void cache_pack_end(void) {
-    if (!__atomic_load_n(&g_writing, __ATOMIC_ACQUIRE)) return;
-    cache_pack_flush();
-    pthread_mutex_lock(&g_lock);
-    g_stop = true;
-    pthread_cond_broadcast(&g_cond);
-    pthread_mutex_unlock(&g_lock);
-    pthread_join(g_writer, NULL);
-    pthread_mutex_lock(&g_lock);
-    __atomic_store_n(&g_writing, false, __ATOMIC_RELEASE);
-    for (int k = 0; k < PACK_KINDS; k++) {
-        Pack *p = &g_pack[k];
-        free(p->buf);
-        free(p->pend);
-        p->buf = NULL;
-        p->pend = NULL;
-        p->buf_n = p->buf_cap = 0;
-        p->npend = p->cap_pend = 0;
-        // the index of what was written (a failed append: up to it)
-        size_t bytes = sizeof(PackIndexHeader) + (size_t)p->n * sizeof(PackEntry);
-        uint8_t *idx = malloc(bytes);
-        if (!idx) continue;
-        PackIndexHeader h = {{'S', 'W', 'P', 'K'}, PACK_VERSION, 0, 0, p->bytes};
-        PackEntry *e = (PackEntry *)(idx + sizeof h);
-        for (uint32_t i = 0; i < p->cap; i++)
-            if (p->tab[i].size) e[h.count++] = p->tab[i];
-        memcpy(idx, &h, sizeof h);
-        char path[512], pack[512];
-        pack_path(k, "precompiled.idx", path, sizeof path);
-        pack_path(k, "precompiled.pack", pack, sizeof pack);
-#ifdef __PROSPERO__
-        bool ok = rt_storage_fsync(pack) == 0 && rt_storage_replace(path, idx, bytes) == 0;
+// Whether the drive dir is on has a seek penalty (a hard drive; unknown: no). Windows only: elsewhere no.
+bool cache_pack_on_hard_drive(const char *dir) {
+#ifdef _WIN32
+    char full[MAX_PATH], vol[MAX_PATH], dev[MAX_PATH + 8];
+    if (!GetFullPathNameA(dir, sizeof full, full, NULL) || !GetVolumePathNameA(full, vol, sizeof vol)) return false;
+    size_t n = strlen(vol);
+    if (n && vol[n - 1] == '\\') vol[--n] = 0;
+    snprintf(dev, sizeof dev, "\\\\.\\%s", vol);  // ("D:\" -> "\\.\D:": no rights needed to ask)
+    HANDLE h = CreateFileA(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PROPERTY_QUERY q = {.PropertyId = StorageDeviceSeekPenaltyProperty, .QueryType = PropertyStandardQuery};
+    DEVICE_SEEK_PENALTY_DESCRIPTOR d = {0};
+    DWORD got = 0;
+    bool ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, NULL) && got >= sizeof d;
+    CloseHandle(h);
+    return ok && d.IncursSeekPenalty;
 #else
-        char tmp[540];
-        snprintf(tmp, sizeof tmp, "%s.tmp", path);
-        FILE *f = fopen(tmp, "wb");
-        bool ok = f && fwrite(idx, 1, bytes, f) == bytes;
-        if (f && fclose(f)) ok = false;
-        if (!ok || !vk_replace_file(tmp, path)) remove(tmp), ok = false;
+    (void)dir;
+    return false;
 #endif
-        free(idx);
-        uint32_t refused = atomic_load(&g_refused[k]);
-        LOG("[precompile] %s: %u entries, %.0f MB%s; %u stores refused%s%s\n", pack, h.count, p->bytes / 1048576.0,
-            ok ? "" : " (its index NOT saved)", refused, refused ? ", the first: " : "", refused ? g_refusal[k] : "");
-    }
-    pthread_mutex_unlock(&g_lock);
+}
+
+void cache_pack_close(CachePack *p) {
+    if (!p) return;
+    file_close(p->bin);
+    file_close(p->idx);
+    pthread_mutex_destroy(&p->m);
+    free(p->tab);
+    free(p);
 }

@@ -1,19 +1,21 @@
-// Shader cache packs (cache_pack.c): the shader precompilation's translations and SPIR-V, in one file per cache folder
-// instead of one per shader.
+// Many small cache entries in one file (the translations and the SPIR-V: shaders.c, spirv.c). As a file each, the
+// 44000 that setup stores cost as long to create as to make (#1502). tests/test_cache_pack.c.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-enum { PACK_XLATE, PACK_SPIRV, PACK_KINDS };  // cache/xlate/<translator id>/, cache/spirv/<SPIR-V id>/
+typedef struct CachePack CachePack;
 
-// The entry of that key (a translation's id, a SPIR-V source hash): its bytes, malloc'd (free them). false: none.
-bool cache_pack_read(int kind, uint64_t key, uint8_t **data, size_t *size);
-bool cache_pack_has(int kind, uint64_t key);
-
-// The precompilation (precompile.c): from begin to end, entries stored go into the packs (an interrupted run's are
-// dropped: the next begins those packs again); flush: every entry added so far readable.
-void cache_pack_begin(void);
-bool cache_pack_add(int kind, uint64_t key, const void *data, size_t n);  // false: not now (store a file of its own)
-void cache_pack_flush(void);
-void cache_pack_end(void);  // flushed, and the indexes written
+// The pack in folder dir (made when missing): pack.bin, the entries' bytes one after another, and pack.idx, where each
+// is. One process at a time adds to it: in any other cache_pack_put says false and the caller keeps its own file.
+// NULL: the folder can't be used. Thread safe from here on.
+CachePack *cache_pack_open(const char *dir);
+bool cache_pack_has(CachePack *p, uint64_t id);
+uint8_t *cache_pack_get(CachePack *p, uint64_t id, size_t *n);  // malloc'd; NULL: not there, or damaged (then forgotten)
+bool cache_pack_put(CachePack *p, uint64_t id, const void *data, size_t n);  // (an id again: the last one counts)
+// The pack.bin of folder dir read whole, in file order, so that the system's file cache has it: the bytes read
+// (shaders.c; by folder, without opening the pack, so the process's own one stays its only writer)
+uint64_t cache_pack_read_ahead(const char *dir);
+bool cache_pack_on_hard_drive(const char *dir);  // (a seek penalty: what the read ahead is for)
+void cache_pack_close(CachePack *p);  // (tests: the game leaves it open)
