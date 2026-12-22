@@ -184,13 +184,17 @@ void collectibles_ground_ask(const CollectMapView *v) {
     ground_asked = *v, ground_asked_at = ground_now();
 }
 
-bool collectibles_ground_wanted(void) {
+bool collectibles_ground_ready(void) {  // (no side effects: whether wanted would take a copy now)
     double now = ground_now();
     if (now - ground_asked_at > 0.1 || now - ground_taken_at < GROUND_EVERY_S) return false;
-    if (ground_zooming(ground_asked.zoom, ground_zoom_was)) return false;
-    ground_taken_at = now;
+    return !ground_zooming(ground_asked.zoom, ground_zoom_was);
+}
+
+bool collectibles_ground_wanted(void) {
+    if (!collectibles_ground_ready()) return false;
+    ground_taken_at = ground_now();
     ground_view = ground_asked;  // (the view this copy shows; it arrives a frame or two later)
-    ground_view_at = now;
+    ground_view_at = ground_now();
     return true;
 }
 

@@ -8441,13 +8441,18 @@ static bool draw_must_happen(void) {
     return false;
 }
 // HDR: remember the float picture a draw (or copy) writes into the game's presented 8-bit image; present_locked uses
-// it instead of the clipped copy. Any other draw into that image forgets it.
-static void hdr_record_draw(Prog *pr) {
-    if (!vk_hdr_game_enabled() || !st.rt.ncolor || !st.rt.color[0] || !pr || !pr->fi) return;
+// it instead of the clipped copy. Any other draw into that image forgets it. On the PS5, when the present has the
+// float picture, the game's final full-screen copy into the 8-bit image is unnecessary: the HDR present reads the
+// float source, and the 8-bit image is not shown. It stays for map ground hints (collectibles_ground_ready), which
+// copy the 8-bit image, and on other platforms (the control screenshot and fallbacks read it).
+static uint64_t hdr_copy_skipped_frame = UINT64_MAX;
+bool vk_hdr_copy_skipped(void) { return hdr_copy_skipped_frame == renderer_present_count(); }
+static bool hdr_record_draw(Prog *pr, const CmdRec *r) {
+    if (!vk_hdr_game_enabled() || !st.rt.ncolor || !st.rt.color[0] || !pr || !pr->fi) return false;
     NvnTexture *rt = st.rt.color[0];
-    if (vk_texture_scale_group(rt) != RS_OUT) return;
+    if (vk_texture_scale_group(rt) != RS_OUT) return false;
     TexBackend *rb = vk_tex(rt, true);
-    if (!rb || !rb->presented || rb->hdr_upgraded) return;
+    if (!rb || !rb->presented || rb->hdr_upgraded) return false;
     VkImage src = VK_NULL_HANDLE;
     VkFormat fmt = VK_FORMAT_UNDEFINED;
     uint32_t w = 0, h = 0;
@@ -8463,6 +8468,20 @@ static void hdr_record_draw(Prog *pr) {
         }
     }
     vk_hdr_record(rb->image, n == 1 ? src : VK_NULL_HANDLE, fmt, w, h);
+    bool skip = n == 1 && src && st.rt.ncolor == 1 && !st.rt.depth &&
+                !(pr->vi && pr->vi->writes_gmem) && !(pr->fi && pr->fi->writes_gmem);
+#ifdef __PROSPERO__
+    // Only the game's full-screen copy into its presented image, while this frame's present takes the float picture
+    // (not the boot picture or frame generation), and not while the collectible map hints need the 8-bit image.
+    extern bool collectibles_ground_ready(void);
+    const float *vp = st.viewport[0];
+    skip = skip && vk_hdr_present_wanted() && !collectibles_ground_ready() && r->x[2] <= 6 && vp[0] == 0 && vp[1] == 0 &&
+           vp[2] >= rt->width && vp[3] >= rt->height;
+    if (skip) hdr_copy_skipped_frame = renderer_present_count();
+#else
+    skip = false;
+#endif
+    return skip;
 }
 
 static void draw_(CmdRec *r, bool indexed);
@@ -10246,9 +10265,13 @@ have_pipe:
             oq = (int)i;
         }
     }
-    if (use_index ? icount : count) hdr_record_draw(pr);
-    if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
-    else rec_CmdDrawIndexed(cb, icount, inst, first_index, base_vertex, base_inst);
+    bool hdr_skip = (use_index ? icount : count) && hdr_record_draw(pr, r);
+    if (hdr_skip) {
+        stat_skipped++;  // (the HDR present reads the float source; the 8-bit copy is not needed)
+    } else {
+        if (!use_index) rec_CmdDraw(cb, count, inst, first, base_inst);
+        else rec_CmdDrawIndexed(cb, icount, inst, first_index, base_vertex, base_inst);
+    }
     if (oq >= 0) rec_CmdEndQuery(cb, oq_pool, (uint32_t)oq);
     stat_draws++;
     draws_total++;

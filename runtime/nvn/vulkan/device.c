@@ -4732,6 +4732,10 @@ static bool boot_held(void) {  // (GPU lock held: present_locked)
     return boot_hold;
 }
 
+// The game's present will use the float picture after this frame's draws: HDR10, frame generation off, and the
+// startup picture (SDR, in its place) gone. During draws cur_frame is not active, so this is the state to ask.
+bool vk_hdr_present_wanted(void) { return vk_hdr_game_enabled() && !boot_hold; }
+
 // Collectible hints on the map (runtime/collectibles.h collectibles_ground): when they ask, the game image shrunk to
 // an eighth (a blit, linear filter) into a small image, copied to a buffer the CPU reads and handed over once its
 // submission has completed, a frame or two later: never waited for. Upright, as the screen shows it.
@@ -4755,6 +4759,7 @@ static void collect_ground_copy(TexBackend *b) {
         vmaInvalidateAllocation(g_vk.vma, buf_mem, 0, VK_WHOLE_SIZE);
         collectibles_ground_put(mapped, (int)w, (int)h);
     }
+    if (vk_hdr_copy_skipped()) return;  // (the 8-bit image was not written this frame; take it again once it is)
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT) || b->samples != 1 || b->width < 64 || b->height < 64)
         return;
     if (checked != b->format) {

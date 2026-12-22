@@ -59,6 +59,7 @@ bool collectibles_map_view(CollectMapView *v);
 // latest copy and its view (false: none, or asked for more than a second ago); gen goes up with each copy.
 typedef struct { const uint8_t *rgba; int w, h; unsigned gen; CollectMapView view; } CollectGround;
 void collectibles_ground_ask(const CollectMapView *v);
+bool collectibles_ground_ready(void);
 bool collectibles_ground_wanted(void);
 void collectibles_ground_put(const uint8_t *rgba, int w, int h);
 bool collectibles_ground(CollectGround *out);
