@@ -71,3 +71,6 @@ void menu_open_page(int id) { (void)id; }
 bool menu_size_list_up(void) { return false; }
 // Window size's list: the PS5 Video page has no Window size row (runtime/ps5/video_page.cpp)
 void menu_size_list_open(void) { LOG("[options] no window size list on the PS5\n"); }
+// Native save history's notice (runtime/services/native_save_history.c, runtime/ui/menu.mm): the PS5 title has no
+// in-game ImGui notice; the service logs the failed arm.
+void rt_native_history_bad_checkpoint(void) { LOG("[native-history] the checkpoint could not be loaded\n"); }
