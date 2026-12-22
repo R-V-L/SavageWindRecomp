@@ -973,6 +973,16 @@ FSR 1 Ultra Quality 2954x1662 at 144.8–147.1 W / 9.39–9.46 ms, Quality 2560x
 Performance 1920x1080 at 113.9 W / 7.12 ms (all 59.9 fps, 0 hitches), and 30 fps Ultra at 87.6 W / 33.3 ms frames
 (0 hitches); evidence files `ps5/evidence/opt/bench-072-matrix-*.txt`.
 
+## 2026-12-21 — PS5 power: wait spins off, HDR overlay scissored
+
+Code-side power follow-up: `plat_spin_default()` is off on PS5 (`spin_waits` ini can restore/disable it), removing
+the ksync, recorder and mvec wait spins. On the native-4K HDR + Full-overlay benchmark route, four interleaved runs
+showed process CPU 19.65% vs 21.95% of 16 threads and rails total 157.07 W vs 157.98 W (both pair orders lower),
+with identical 59.9 fps / 88.9% on-time / 0 hitches. The HDR overlay path now drops its full 4K clear and scissors
+its UI composite to the panel rect; its benchmark effect was within noise and no visual/log error appeared.
+Console eboot `22bfde1f…` (144,350,221 bytes); warm game-code load 4.185 s / title 13.758 s after one identity-mismatch
+rebuild (723.249 s). Evidence: `ps5/evidence/opt/bench-072-code-*.txt`, details in `ps5/FINDINGS.md`.
+
 ## Risks
 
 | Risk | Impact | Mitigation |

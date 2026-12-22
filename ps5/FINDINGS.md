@@ -1864,3 +1864,44 @@ earlier Ultra run recorded 136.3 W / 8.97 ms GPU; SoC/CPU temperatures moved 53�
 23%). The user's `savagewind.ini` was restored byte-for-byte (`439abb…`), the benchmark marker/directory, temporary
 `ps5vkctl` payload files/listener and log were removed, and `local/lpz_framegen-4`, `local/capturesps5`, `save/`,
 `import/`, caches and user settings remain.
+
+## 2026-12-21 — PS5 power: wait spins off, HDR overlay scissored
+
+Two runtime changes from the code-side power review:
+- `e7b81a1`: `plat_spin_default()` is off on PS5 (8 cores / 13 logical CPUs, SMT siblings and no core placement). It
+  gates the ksync 20 us condition spin, the recorder 60 us spin (and its 4 KiB -> 64 KiB publish chunks) and the
+  mvec 200 us spin (when TAA / FSR 3 is active). The ini-only `spin_waits` setting overrides it (`-1` platform default,
+  `0` off, `1` on); existing `SAVAGEWIND_*_SPIN` environment overrides are unchanged. `tests/test_ps5_settings.c`
+  checks the PS5 default and the ini override.
+- `ee81a21`: with HDR on and the Full performance overlay, `ps5_overlay_draw` no longer clears the whole 4K 8-bit
+  image, and `hdr_game_write` scissors its UI composite draw to the overlay panel rectangle (the panel copy
+  overwrites every pixel of that rectangle). Removes a full 33 MB clear and a full-screen UI fetch/blend per frame;
+  HDR, native 4K and the overlay pixels are unchanged.
+
+Built from `ee81a21` with `PS5_GAMECODE=console bash ps5/tools/build-game.sh`: eboot
+`22bfde1f36c26cb75c29c3a6ecbbdcc4aa09be9082fc834289fde350d0bfd249` (144,350,221 bytes), storagebroker unchanged
+`61ba83fa96c9966322071be136144d5e85982367fa01cf527895f47f6137ec433`. The runtime object hashes are part of the
+export identity, so the first launch rebuilt the game-code cache (`cache miss: cache identity mismatch`, 1,097 object
+cache hits / 0 misses, ready 723.249 s, title screen 731.861 s). Subsequent warm starts load the image in 4.185 s,
+reach the title at 13.758 s and skip precompile; no fatal, device-loss, shader or cache errors.
+
+Benchmark route (current user settings: upscaler off/native, 3840x2160, HDR on, Full overlay, 59.94 Hz; 20 s settling
++ 60 s measured; evidence in `ps5/evidence/opt/bench-072-code-*.txt`):
+
+| Build / `spin_waits` | GPU ms | render ms | guest ms | rails total | GPU rail | CPU total / game | CPU temp / SoC |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| old baseline `7e5434e` (spin on) | 10.62 | 10.48 | 37.24 | 157.10 W | 65.76 W | 28.8 / 21.9 % | 68 / 56 °C |
+| new, `spin_waits = 1` a / b | 10.48 / 10.75 | 10.47 / 10.42 | 37.06 / 37.56 | 157.28 / 158.68 W | 65.50 / 66.00 W | 29.0/21.9, 28.9/22.0 % | 70/57, 70/58 °C |
+| new, `spin_waits = 0` a / b | 10.77 / 10.69 | 10.38 / 10.36 | 36.89 / 36.66 | 155.96 / 158.18 W | 65.03 / 65.97 W | 26.6/19.7, 26.3/19.6 % | 67/55, 71/58 °C |
+
+All runs: 3,596 frames, mean 16.683 ms, 88.9% on time, 0 hitches, 59.9 fps. Spinning off lowered process CPU from
+21.95% to 19.65% of 16 threads (-2.30 points, ~10% of the process's CPU time) and total CPU load from 28.95% to
+26.45%, with rails total down 0.91 W on average (both pair orders lower: 1.32 W and 0.50 W); GPU rails/time and
+frame pacing were within noise. The old baseline versus new `spin_waits = 1` shows no measurable GPU-time or power
+change from the overlay scissor (10.62 ms and 157.10 W old; 10.62 ms mean and 157.98 W new, the latter also 2 °C
+warmer), so its benefit is the removed redundant work rather than a visible benchmark delta; no regression or
+visual/log error appeared.
+
+Console cleanup: user `savagewind.ini` restored byte-for-byte (`439abb…`), benchmark marker/directory, temporary
+`ps5vkctl`/`klogsrv` payloads, processes and `/data/ps5vkctl.log` removed; user `save/`, `import/`, caches and
+`local/lpz_framegen-4` / `local/capturesps5` kept. New eboot remains installed at `/data/homebrew/PPSA90212/`.
