@@ -319,14 +319,24 @@ bool bind_is_default_slot(int dev, int slot) {
 
 // The confirm button (Controls page): the controller's east face button is Switch A (Circle on a PlayStation pad: the
 // Switch layout, the default) or its south one (Cross). A and B swap, and X and Y with them, so the layout stays the
-// same shape; the bindings carry it (savagewind.ini bind_pad_* lines, the button prompts: runtime/nvn/glyphs.c).
+// same shape; the actions on those four host buttons move with them (the raw Switch layer and the prompts already do:
+// runtime/nvn/glyphs.c). The button and action bindings carry it (savagewind.ini bind_pad_* / act_pad_* lines).
 bool bind_confirm_south(void) { return g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH; }
 void bind_set_confirm_south(bool south) {
     if (bind_confirm_south() == south) return;
-    int16_t t = g_bind_pad[BIND_A];
-    g_bind_pad[BIND_A] = g_bind_pad[BIND_B], g_bind_pad[BIND_B] = t;
-    t = g_bind_pad[BIND_X];
-    g_bind_pad[BIND_X] = g_bind_pad[BIND_Y], g_bind_pad[BIND_Y] = t;
+    static const int slots[4] = {BIND_A, BIND_B, BIND_X, BIND_Y};
+    int old[4], moved[4];
+    for (int i = 0; i < 4; i++) old[i] = g_bind_pad[slots[i]];
+    moved[0] = old[1], moved[1] = old[0], moved[2] = old[3], moved[3] = old[2];
+    for (int i = 0; i < 4; i++) g_bind_pad[slots[i]] = (int16_t)moved[i];
+    for (int id = 0; id < ACT_COUNT; id++) {
+        if (act_hidden(id)) continue;  // (no row of their own: they go on following their Switch input)
+        int h = g_act_pad[id], to = h;
+        if (h >= 0)
+            for (int i = 0; i < 4; i++)
+                if (h == old[i]) { to = moved[i]; break; }
+        if (to != h) act_set(BIND_DEV_PAD, id, to >= 0 ? to : ACT_NONE);
+    }
     LOG("[input] confirm button: %s (controller A %s, B %s, X %s, Y %s)\n", south ? "south" : "east (Switch layout)",
         k_pad_ini[g_bind_pad[BIND_A]], k_pad_ini[g_bind_pad[BIND_B]], k_pad_ini[g_bind_pad[BIND_X]],
         k_pad_ini[g_bind_pad[BIND_Y]]);

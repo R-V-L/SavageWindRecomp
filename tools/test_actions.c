@@ -622,6 +622,49 @@ static void swap_ab_sets_the_xbox_convention(void) {
     bind_reset(BIND_DEV_PAD);
 }
 
+static void confirm_south_swaps_the_face_actions_with_the_bindings(void) {
+    const int south = SDL_GAMEPAD_BUTTON_SOUTH, east = SDL_GAMEPAD_BUTTON_EAST;
+    const int north = SDL_GAMEPAD_BUTTON_NORTH, west = SDL_GAMEPAD_BUTTON_WEST;
+    bind_reset(BIND_DEV_PAD);
+    act_reset();
+    assert(!bind_confirm_south());
+    bind_set_confirm_south(true);
+    assert(bind_confirm_south());
+    assert(g_bind_pad[BIND_A] == south && g_bind_pad[BIND_B] == east);
+    assert(g_bind_pad[BIND_X] == west && g_bind_pad[BIND_Y] == north);
+    for (int id = 0; id < ACT_COUNT; id++) {
+        if (act_hidden(id)) continue;
+        int sb = act_switch_button(id);
+        if (sb == BIND_A) assert(g_act_pad[id] == south);
+        else if (sb == BIND_B) assert(g_act_pad[id] == east);
+        else if (sb == BIND_X) assert(g_act_pad[id] == west);
+        else if (sb == BIND_Y) assert(g_act_pad[id] == north);
+    }
+    // The prompt characters follow the same four buttons as the actions that actually run in play.
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == south && act_prompt_host(BIND_DEV_PAD, BIND_B) == east);
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == west && act_prompt_host(BIND_DEV_PAD, BIND_Y) == north);
+    assert(act_gameplay_buttons(0, NULL, 1u << west) == 1ull << BIND_X);   // Square: Jump
+    assert(act_gameplay_buttons(0, NULL, 1u << north) == 1ull << BIND_Y);  // Triangle: Attack
+    assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_A);  // Cross: Interact
+    assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_B);   // Circle: Cancel / Sprint
+    host(0, 0, 1u << west);
+    poll_actions(true);
+    assert(hold(JUMP) == 1 && hold(ATTACK) == 0);
+    host(0, 0, 1u << north);
+    poll_actions(true);
+    assert(hold(JUMP) == 0 && hold(ATTACK) == 1);
+    host(0, 0, 0);
+    poll_actions(true);
+    bind_set_confirm_south(false);
+    assert(!bind_confirm_south());
+    assert(g_bind_pad[BIND_A] == east && g_bind_pad[BIND_B] == south);
+    assert(g_bind_pad[BIND_X] == north && g_bind_pad[BIND_Y] == west);
+    for (int id = 0; id < ACT_COUNT; id++) assert(act_is_default(id));
+    host(0, 0, 0);
+    poll_actions(true);
+    assert(hold(JUMP) == -1 && hold(ATTACK) == -1);
+}
+
 static void guard_rebind_updates_hidden_lock_on(void) {
     // Rebinding action 13 ("Guard / lock on") to R2 (SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER / rtrigger)
     // must also make hidden action 29 (lock-on) follow R2 instead of staying on L2 (#1016).
@@ -1058,6 +1101,7 @@ int main(void) {
     captures_allow_shared_action_inputs();
     host_pad_slots();
     swap_ab_sets_the_xbox_convention();
+    confirm_south_swaps_the_face_actions_with_the_bindings();
     names_and_groups();
     a_conversation_answer_does_not_jump();
     guard_rebind_updates_hidden_lock_on();
@@ -1068,9 +1112,6 @@ int main(void) {
     crouch_and_scope_require_a_hold_while_guarding();
     clear_keyboard_leaves_controller_intact();
     a_whole_button_takes_its_actions();
-    puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B swap, reset and ini passed");
+    puts("action bindings: default fallthrough, custom host bindings, schema migration, held / pressed, menus, shared keys, pad capture, contexts, A / B and confirm swaps, reset and ini passed");
     return 0;
 }
-
-uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
-void rt_log_capped(void) {}
