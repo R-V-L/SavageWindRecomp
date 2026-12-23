@@ -1415,13 +1415,13 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
 
 // Controls > Prompts follow action bindings (g_settings.prompts_follow); off: the Switch layer everywhere and the slot
 // in its own corner (put back if the setting goes off with the slot moved). The confirm-button swap of only Interact
-// and Cancel still updates their A/B prompt icons in play when that setting is off.
+// and Cancel updates their A/B prompt icons in menus too and in play, even when that setting is off.
 static void resolve_face(void) {
     bool on = g_settings.prompts_follow, inplay = in_play(), play = on && inplay, rune = play && rune_out();
     bool cycle = play && !rune && act_cycle_live();
-    bool confirm = inplay && bind_confirm_south();
-    bool confirm_rune = confirm && act_asked_within(ACT_ACTIVATE_RUNE, RUNE_ASKED_MS);
-    bool confirm_cycle = confirm && act_cycle_live();
+    bool confirm = bind_confirm_south();
+    bool confirm_rune = confirm && inplay && act_asked_within(ACT_ACTIVATE_RUNE, RUNE_ASKED_MS);
+    bool confirm_cycle = confirm && inplay && act_cycle_live();
     int rune_host = rune ? g_act_pad[ACT_ACTIVATE_RUNE] : -1, moved = -1;
     if ((play || !on) && !rune_slot(rune_host, &moved)) rune = false;  // (the characters follow once the slot is there)
     g_letter_swap = rune ? moved : -1;
@@ -1432,7 +1432,7 @@ static void resolve_face(void) {
         for (int i = 0; i < 4; i++) {
             int layer = dev ? g_bind_key[BIND_A + i] : g_bind_pad[BIND_A + i];
             int h = play ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
-            if (!dev && confirm && !on) {  // (prompts_follow off: only confirm/back follow their actions)
+            if (dev == 0 && confirm) {
                 if (i == 0 && !confirm_rune && !confirm_cycle) h = g_act_pad[ACT_INTERACT];
                 else if (i == 1 && !confirm_cycle) h = g_act_pad[ACT_CANCEL];
             }

@@ -3205,7 +3205,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     }
 #endif
     bool was_busy = false;
-    g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (also when the start screen opens on Settings)
+    g_pad_ab_swapped = bind_ab_swapped() || bind_confirm_south() || g_settings.menu_xbox_ab;  // (also when the start screen opens on Settings)
     while (!play) {
 #ifndef SW_METAL
         if (pc_test) {
@@ -3227,7 +3227,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             refresh_dlc();
             if (!status.empty()) { bind_capture_cancel(); settings_save(); page = SETUP; }
         }
-        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped() || g_settings.menu_xbox_ab;  // (Settings up: as it was when it opened)
+        if (page != SETTINGS) g_pad_ab_swapped = bind_ab_swapped() || bind_confirm_south() || g_settings.menu_xbox_ab;  // (Settings up: as it was when it opened)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)

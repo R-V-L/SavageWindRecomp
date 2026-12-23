@@ -1387,8 +1387,11 @@ static bool ui_menu_active(void) {
 uint64_t input_buttons_now(void) {
     bool muted = (!win_focused && !host_test) || menu_input_captured();
     bool pad_muted = (!pad_focused() && !host_test) || menu_input_captured();
-    uint64_t raw = (muted ? 0 : key_buttons) | (pad_muted ? 0 : pad_buttons);
-    if (!pad_muted && !ui_menu_active() && !pc_cursor_active())
+    bool ui_menu = ui_menu_active();
+    uint64_t pad = pad_muted ? 0 : pad_buttons;
+    if (!pad_muted && ui_menu) pad = bind_confirm_menu_buttons(pad, host_buttons);
+    uint64_t raw = (muted ? 0 : key_buttons) | pad;
+    if (!pad_muted && !ui_menu && !pc_cursor_active())
         raw = act_gameplay_buttons(raw, game_key, host_buttons);
     uint64_t b = raw | (muted ? 0 : escape_buttons) | script_buttons;
     control_input_apply(&b, NULL, NULL, NULL, NULL);
@@ -1534,6 +1537,7 @@ static void fill_state(Cpu *c) {
     bool in_menu = pad_menu || ui_menu;
     uint64_t kbtn = menu ? 0 : key_buttons;
     uint64_t pbtn = pad_menu ? 0 : pad_buttons;
+    if (in_menu) pbtn = bind_confirm_menu_buttons(pbtn, pad_menu ? 0 : host_buttons);
     uint64_t raw = in_menu ? (kbtn | pbtn)
                            : act_gameplay_buttons(kbtn | pbtn, game_key, pad_menu ? 0 : host_buttons);
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow) | script_buttons;

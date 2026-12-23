@@ -2512,14 +2512,9 @@ static void upload_levels_now(NvnTexture *t, TexBackend *b, uint32_t level_mask)
             if (lv == 0 && layer == 0 && t->format == 0x01 && !linear &&  // (the HUD's button textures, likewise)
                 glyphs_apply_layout(t->format, l.w, l.h, lin, row))
                 b->glyph_gen = glyphs_generation();
-            if (lv == 0 && layer == 0 && t->format == 0x0D && !linear) {  // (the Controls page's and tips' drawings)
-                if (heart_half_known(l.w, l.h, lin, row)) heart_half_pad(lin, row);  // (and the hearts' halves)
-                int which = hw_illust_which(l.w, l.h, lin, row), dev = glyphs_console();
-                if (which >= 0) {
-                    if (dev >= 0) hw_illust_draw(dev, which, l.w, l.h, lin, row);
-                    LOG("[glyphs] Controls page drawing %d: device %d\n", which, dev);
-                }
-            }
+            if (lv == 0 && layer == 0 && t->format == 0x0D && !linear &&  // (the Controls page's and tips' drawings)
+                heart_half_known(l.w, l.h, lin, row))
+                heart_half_pad(lin, row);  // (and the hearts' halves: both keep the game's Switch drawings)
             if (mapped) {
                 memcpy(mapped, lin, sz);
                 free(lin);

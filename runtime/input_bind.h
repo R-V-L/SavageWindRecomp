@@ -94,6 +94,9 @@ bool bind_is_default_slot(int dev, int slot);
 // swaps only the Interact (confirm) and Cancel (back) action bindings; the Switch layer and other actions stay as they are.
 bool bind_confirm_south(void);
 void bind_set_confirm_south(bool south);
+// In menus and dialogues where the game reads raw Switch A/B, swap only those controller bits to match
+// Interact/Cancel; keyboard inputs and all other raw inputs stay as they are.
+uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host_buttons);
 
 // "Click a binding, then press": begun from the UI; the next press (any thread's SDL event) is taken. Escape cancels,
 // as does BIND_CAPTURE_MS without a press. On a conflict the two inputs swap.

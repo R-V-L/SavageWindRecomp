@@ -299,6 +299,43 @@ static bool prompt_live_member(uint64_t object) {
     }
     return false;
 }
+static int prompt_face_vertex(int host) {
+    switch (host) {
+    case SDL_GAMEPAD_BUTTON_EAST: return 0;
+    case SDL_GAMEPAD_BUTTON_SOUTH: return 1;
+    case SDL_GAMEPAD_BUTTON_NORTH: return 2;
+    case SDL_GAMEPAD_BUTTON_WEST: return 3;
+    default: return -1;
+    }
+}
+
+// The prompt A/B/X/Y button positions: the raw layer when it is a remapped face layout, else the
+// Interact/Cancel/Jump/Attack action hosts (the same choice as glyphs_hud_positions, as SDL hosts).
+static void prompt_live_positions(int target[4]) {
+    int p[4], mask = 0;
+    for (int i = 0; i < 4; i++) {
+        p[i] = prompt_face_vertex(g_bind_pad[BIND_A + i]);
+        if (p[i] >= 0) mask |= 1 << p[i];
+    }
+    if (mask == 0xf && (p[0] != 0 || p[1] != 1 || p[2] != 2 || p[3] != 3)) {
+        for (int i = 0; i < 4; i++) target[i] = g_bind_pad[BIND_A + i];
+        return;
+    }
+    static const int k_acts[4] = {ACT_INTERACT, ACT_CANCEL, 2, 3};
+    int host[4];
+    mask = 0;
+    for (int i = 0; i < 4; i++) {
+        int h = g_act_pad[k_acts[i]];
+        if (h == ACT_FOLLOW) h = g_bind_pad[BIND_A + i];
+        host[i] = h;
+        p[i] = prompt_face_vertex(h);
+        if (p[i] >= 0) mask |= 1 << p[i];
+    }
+    if (mask == 0xf) {
+        for (int i = 0; i < 4; i++) target[i] = host[i];
+    }
+}
+
 static void prompt_live_tick(void) {
     static int skipped[4] = {-1, -1, -1, -1};
     static int previous[4] = {-1, -1, -1, -1};
@@ -309,7 +346,7 @@ static void prompt_live_tick(void) {
     int family = input_pad_family();
     bool pad = (family == 1 || family == 2) && kind != ICONS_KEYBOARD && kind != ICONS_NINTENDO &&
                (kind != ICONS_AUTO || input_last_device() != DEVICE_KEYBOARD);
-    if (pad) for (int i = 0; i < 4; i++) target[i] = g_bind_pad[BIND_A + i];
+    if (pad) prompt_live_positions(target);
     bool requested = memcmp(previous, target, sizeof target) != 0;
     memcpy(previous, target, sizeof target);
     pthread_mutex_lock(&prompt_lock);

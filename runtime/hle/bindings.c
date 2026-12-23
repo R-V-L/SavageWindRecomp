@@ -328,6 +328,14 @@ void bind_set_confirm_south(bool south) {
     LOG("[input] confirm button: %s (Interact %s, Cancel %s)\n", south ? "south" : "east (Switch layout)",
         k_pad_ini[g_act_pad[ACT_INTERACT]], k_pad_ini[g_act_pad[ACT_CANCEL]]);
 }
+uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host_buttons) {
+    if (!bind_confirm_south()) return buttons;
+    uint64_t out = buttons & ~((1ull << BIND_A) | (1ull << BIND_B));
+    const int a = g_act_pad[ACT_INTERACT], b = g_act_pad[ACT_CANCEL];
+    if (a >= 0 && a < PADB_HOST_COUNT && (host_buttons >> a & 1)) out |= 1ull << BIND_A;
+    if (b >= 0 && b < PADB_HOST_COUNT && (host_buttons >> b & 1)) out |= 1ull << BIND_B;
+    return out;
+}
 
 
 // ------------------------------------------------------------------ capture

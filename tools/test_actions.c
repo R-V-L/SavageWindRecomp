@@ -647,6 +647,11 @@ static void confirm_south_swaps_only_interact_and_cancel(void) {
     assert(act_gameplay_buttons(0, NULL, 1u << west) == 1ull << BIND_Y);   // Square: Attack (unchanged)
     assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_A);   // Circle: the other A-layer actions
     assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_B);  // Cross: the other B-layer actions
+    // Menus/dialogues read raw A/B: only the controller's A/B bits follow Interact/Cancel.
+    const uint32_t south_host = 1u << south, east_host = 1u << east, north_host = 1u << north;
+    assert(bind_confirm_menu_buttons(1u << BIND_B, south_host) == 1ull << BIND_A);
+    assert(bind_confirm_menu_buttons(1u << BIND_A, east_host) == 1ull << BIND_B);
+    assert(bind_confirm_menu_buttons((1u << BIND_X) | (1u << BIND_B), north_host) == 1u << BIND_X);
     host(0, 0, 1u << south);
     poll_actions(true);
     assert(hold(interact) == 1 && hold(cancel) == 0);
@@ -665,6 +670,7 @@ static void confirm_south_swaps_only_interact_and_cancel(void) {
     assert(!memcmp(actions, g_act_pad, sizeof actions));
     for (int id = 0; id < ACT_COUNT; id++) assert(act_is_default(id));
     assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == east && act_prompt_host(BIND_DEV_PAD, BIND_B) == south);
+    assert(bind_confirm_menu_buttons(1u << BIND_A, 1u << east) == 1u << BIND_A);
     host(0, 0, 0);
     poll_actions(true);
     assert(hold(interact) == -1 && hold(cancel) == -1 && hold(JUMP) == -1 && hold(ATTACK) == -1);

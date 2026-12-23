@@ -1653,7 +1653,12 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
                 int family = bind_label_family();
                 bool pad_prompt = (family == 1 || family == 2) &&
                                   g_settings.button_icons != ICONS_KEYBOARD && g_settings.button_icons != ICONS_NINTENDO;
-                int positions[4] = {g_bind_pad[BIND_A], g_bind_pad[BIND_B], g_bind_pad[BIND_X], g_bind_pad[BIND_Y]};
+                // The HUD positions use glyphs_hud_positions' face slots (0 east, 1 south, 2 north, 3 west):
+                // action_prompt_layout takes the SDL host values of those slots.
+                static const int k_vertex_host[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH,
+                                                     SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
+                int positions[4];
+                for (int q = 0; q < 4; q++) positions[q] = pos[q] >= 0 && pos[q] < 4 ? k_vertex_host[pos[q]] : -1;
                 bool remapped = positions[0] != SDL_GAMEPAD_BUTTON_EAST || positions[1] != SDL_GAMEPAD_BUTTON_SOUTH ||
                                 positions[2] != SDL_GAMEPAD_BUTTON_NORTH || positions[3] != SDL_GAMEPAD_BUTTON_WEST;
                 unsigned face_positions = 0;
@@ -1671,9 +1676,9 @@ static void hud_letters_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz)
         }
     }
     if (!why && panes != 12) why = "letters not as expected";
-    if (arc && !why) {  // the Controls page's lines and the tips' marks to the device's buttons (runtime/nvn/hw_illust.c)
+    if (arc && !why) {  // the Switch's own Controls page and tips' drawings (the face marks follow the bindings)
         static const char *const lay[] = {"blyt/PaAllControllerTipsNN_00.bflyt", "blyt/PaMessageTipsDrcImageNN_00.bflyt"};
-        int dev = glyphs_console();
+        int dev = -1;
         for (int i = dev >= 0 ? 0 : 1; i < 2; i++) {  // (HW_LAYOUT_CONTROLS, _TIPS; the Switch's: the tips' face marks)
             int li = sarc_find(arc, an, lay[i], &adoff, &as, &ae);
             int moved = li >= 0 ? hw_illust_layout(dev, i, arc2 + adoff + as, ae - as, pos) : 0;
