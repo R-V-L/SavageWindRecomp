@@ -2279,8 +2279,11 @@ static void upload_levels_now(NvnTexture *t, TexBackend *b, uint32_t level_mask)
         uint8_t *pixels=malloc(bytes);
         if (pixels) {
             tegra_deswizzle((const uint8_t *)(uintptr_t)t->addr+l.offset,pixels,l.wb,l.hb,1,fi->bpb,l.block_height_log2,l.block_depth_log2);
+            // The pack's Switch drawings are upscaled originals; a device drawing redraws them in the upload path below.
+            int which=t->format==0x0D?hw_illust_which(l.w,l.h,pixels,(uint32_t)l.wb*fi->bpb):-1;
+            int dev=which>=0?glyphs_console():-1;
             HdUiImage hd;
-            bool loaded=hd_ui_load(pixels,bytes,l.w,l.h,t->format,&hd);
+            bool loaded=!(which>=0&&dev>=0)&&hd_ui_load(pixels,bytes,l.w,l.h,t->format,&hd);
             free(pixels);
             if (loaded) {
                 bool uploaded=hd_ui_upload(t,b,cb,&hd);
