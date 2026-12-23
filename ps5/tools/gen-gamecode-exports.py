@@ -2,6 +2,7 @@
 # Generate the PS5 runtime export table from the game archive and generator sources.
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
@@ -15,9 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 def symbols(nm, paths):
     defined = {}
     undefined = set()
-    for path in paths:
-        proc = subprocess.run([nm, '-g', '-P', str(path)], check=True, stdout=subprocess.PIPE, text=True)
-        for line in proc.stdout.splitlines():
+    if not paths:
+        return defined, undefined
+    workers = max(1, min(len(paths), int(os.environ.get('PS5_NM_JOBS', os.cpu_count() or 4))))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outputs = list(pool.map(lambda path: subprocess.run(
+            [nm, '-g', '-P', str(path)], check=True, stdout=subprocess.PIPE, text=True).stdout, paths))
+    for text in outputs:
+        for line in text.splitlines():
             fields = line.split()
             if len(fields) < 2 or len(fields[1]) != 1:
                 continue

@@ -23,4 +23,4 @@ cmake -S "$source" -B "$out" -G Ninja \
     -DCMAKE_C_FLAGS="$flags" -DCMAKE_AR="$sdk/bin/llvm-ar" -DCMAKE_RANLIB="$sdk/bin/llvm-ranlib" \
     -DCMAKE_BUILD_TYPE=Release -DCAPSTONE_ARCHITECTURE_DEFAULT=OFF -DCAPSTONE_ARM64_SUPPORT=ON \
     -DCAPSTONE_BUILD_TESTS=OFF -DCAPSTONE_BUILD_CSTOOL=OFF -DBUILD_SHARED_LIBS=OFF
-cmake --build "$out" --parallel "${JOBS:-2}"
+cmake --build "$out" --parallel "${PS5_BUILD_JOBS:-${JOBS:-$(nproc)}}"

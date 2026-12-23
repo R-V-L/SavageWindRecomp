@@ -11,6 +11,7 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+cd "$root"
 [[ $# -ge 2 ]] || { echo "usage: ${0##*/} <name> <source>..." >&2; exit 2; }
 name=$1; shift
 [[ $name =~ ^[a-z0-9_-]+$ ]] || { echo "invalid name: $name" >&2; exit 2; }
@@ -56,12 +57,45 @@ if [[ ! -f $libc ]]; then
 fi
 (cd "$root/ps5/runtime" && sha256sum --check --strict --quiet libc.prx.sha256)
 
+# Compile the title's runtime sources in parallel, reusing objects whose dependencies are unchanged.
+# The compile signature covers the flags, compiler and build script, so a flag change rebuilds everything.
+jobs=${PS5_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "PS5_BUILD_JOBS must be a positive integer, not '$jobs'" >&2; exit 2; }
+mkdir -p "$build/obj"
 objects=()
 for source in "$@"; do
-    object="$build/obj/${source//\//_}.o"  # (the path: runtime/ps5/input.c and runtime/hle/input.c are both linked)
+    objects+=("$build/obj/${source//\//_}.o")  # (the path: runtime/ps5/input.c and runtime/hle/input.c are both linked)
+done
+printf '%s\n' "${objects[@]##*/}" > "$build/runtime-objects.list"
+sig=$( {
+    sha256sum "$root/ps5/tools/build-title.sh"
+    printf '%s\n%s\n%s\n' "$sdk" "${PS5_CLANG:-}" "${PS5_CFLAGS:-}"
+    cat "$sdk/.ps5-sdk-revision" 2>/dev/null || true
+    clang-18 --version 2>/dev/null | head -1 || true
+} | sha256sum | cut -d' ' -f1 )
+sig_file="$build/obj/.compile-sig"
+if [[ ! -f $sig_file || $(<"$sig_file") != "$sig" ]]; then
+    printf '%s\n' "$sig" > "$sig_file"
+    rm -f "$build/obj"/*.o "$build/obj"/*.d
+fi
+export root build tooling sdk PS5_PAYLOAD_SDK
+export PS5_CLANG="${PS5_CLANG:-}" PS5_CFLAGS="${PS5_CFLAGS:-}" PS5_NCNN_SRC="${PS5_NCNN_SRC:-}"
+compile_one() {
+    local source=$1 object="$build/obj/${1//\//_}.o" depfile="$build/obj/${1//\//_}.o.d"
+    local std=() extra=()
+    if [[ $source != *.S && -f $object && -f $depfile && ! $root/$source -nt $object ]]; then
+        local deps p fresh=1
+        deps=$(tr '\\\n' '  ' < "$depfile")
+        deps=${deps#*:}
+        for p in $deps; do
+            if [[ ! -e $p || $p -nt $object ]]; then fresh=0; break; fi
+        done
+        (( fresh )) && return 0
+    elif [[ $source == *.S && -f $object && ! $root/$source -nt $object ]]; then
+        return 0
+    fi
     # (.mm: the shared UI sources, plain C++ apart from __APPLE__ blocks, as the Makefile builds them on Linux)
     case $source in *.c) std=(-std=gnu11) ;; *.S) std=() ;; *.mm) std=(-x c++ -std=c++20) ;; *) std=(-std=c++20) ;; esac
-    extra=()
     case $source in
         third_party/FidelityFX/sdk/src/*.cpp|runtime/nvn/vulkan/fsr3.cpp|runtime/nvn/vulkan/ffx_shaders.cpp)
             extra=(-include "$root/third_party/FidelityFX/ffx_compat.h") ;;
@@ -70,12 +104,18 @@ for source in "$@"; do
         runtime/gamecode_compile.cpp)
             extra=(-fno-rtti) ;;
     esac
+    local dep=()
+    [[ $source == *.S ]] || dep=(-MMD -MF "$depfile")
+    rm -f "$object" "$depfile"
     # shellcheck disable=SC2086
-    cc "${std[@]}" "${extra[@]}" -O2 -g1 -Wall -Wextra -fno-omit-frame-pointer -ffunction-sections -fdata-sections \
-        ${PS5_CFLAGS:-} -c "$root/$source" -o "$object"
-    objects+=("$object")
-done
-printf '%s\n' "${objects[@]##*/}" > "$build/runtime-objects.list"
+    PS5_PAYLOAD_SDK="$sdk" sh "$tooling/prospero-clang18" "${std[@]}" "${extra[@]}" -O2 -g1 -Wall -Wextra \
+        -fno-omit-frame-pointer -ffunction-sections -fdata-sections \
+        ${PS5_CFLAGS:-} "${dep[@]}" -c "$root/$source" -o "$object"
+}
+export -f compile_one
+if (( $# )); then
+    printf '%s\0' "$@" | xargs -0 -n 1 -P "$jobs" bash -c 'compile_one "$1"' _
+fi
 for crt in app_crt app_cpp_runtime; do
     exception_flag=-fno-exceptions
     [[ $crt != app_cpp_runtime ]] || exception_flag=-fexceptions

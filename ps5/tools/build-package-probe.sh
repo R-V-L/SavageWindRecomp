@@ -9,6 +9,6 @@ work="$root/build/ps5/importer"
 bash "$root/ps5/tools/build-importer.sh"
 python3 "$root/ps5/importer/probe_samples.py" "$manifest" "$folder" "$work/ps5-build/package_probe_samples.h"
 sdk=$(bash "$root/ps5/tools/setup-deps.sh")
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j2 --target savagewind-package-probe
+PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-package-probe
 cp "$work/ps5-build/savagewind-package-probe" "$work/savagewind-package-probe.elf"
 sha256sum "$work/savagewind-package-probe.elf"

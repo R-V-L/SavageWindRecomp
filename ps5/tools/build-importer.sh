@@ -22,6 +22,6 @@ PS5_PAYLOAD_SDK="$sdk" cmake -S "$root/ps5/importer" -B "$work/ps5-build" -G Nin
     -DCMAKE_BUILD_TYPE=Release -DPLATFORM_NAME=ps5 \
     -DCMAKE_C_FLAGS='-femulated-tls -fno-stack-protector' \
     -DCMAKE_CXX_FLAGS='-femulated-tls -fno-stack-protector'
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j2 --target savagewind-import
+PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-import
 cp "$work/ps5-build/savagewind-import" "$work/savagewind-import.elf"
 printf '%s\n' "$work/savagewind-import.elf"

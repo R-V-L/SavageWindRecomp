@@ -10,7 +10,7 @@ sdk=$(bash ps5/tools/setup-deps.sh)
 work="$root/build/ps5/importer"
 [[ -f $work/ps5-build/build.ninja ]] || bash ps5/tools/build-importer.sh
 python3 ps5/importer/probe_samples.py "$manifest" "$folder" "$work/ps5-build/package_probe_samples.h"
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j1 --target savagewind-package
+PS5_PAYLOAD_SDK="$sdk" cmake --build "$work/ps5-build" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-package
 ns="$work/nstool-source/deps"
 export PS5_CFLAGS="-fexceptions -DROMFS_PACKAGE -I$work/ps5-build -I$ns/libtoolchain/include -I$ns/libpietendo/include -I$ns/libmbedtls/include -I$ns/libfmt/include -I$ns/liblz4/include"
 export PS5_LINK_INPUTS="--gc-sections --start-group $work/ps5-build/libsavagewind-package.a $ns/libpietendo/bin/linux/libpietendo.a $ns/libtoolchain/bin/linux/libtoolchain.a $ns/libmbedtls/bin/linux/libmbedtls.a $ns/libfmt/bin/linux/libfmt.a $ns/liblz4/bin/linux/liblz4.a --end-group"

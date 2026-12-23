@@ -30,7 +30,7 @@ else
 fi
 package="$root/build/ps5/importer/ps5-build"
 [[ -f $package/build.ninja ]] || bash ps5/tools/build-importer.sh
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$package" -j1 --target savagewind-package
+PS5_PAYLOAD_SDK="$sdk" cmake --build "$package" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-package
 ns="$root/build/ps5/importer/nstool-source/deps"
 # zlib's headers; its code is the RADV archive's (Mesa's zlib 1.3.1 subproject, linked whole: same API and ABI)
 zlib="$root/../forever/PS5_Vulkan/.deps/native/zlib/zlib-1.3.2"

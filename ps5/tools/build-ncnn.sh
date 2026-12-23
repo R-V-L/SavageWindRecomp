@@ -38,5 +38,5 @@ PS5_PAYLOAD_SDK="$sdk" cmake -S "$tree/src" -B "$tree/build" -G Ninja \
     -DVulkan_INCLUDE_DIR="$root/.deps/ps5/radv/include" \
     -DVulkan_LIBRARY="$root/.deps/ps5/radv/libvulkan_radeon.ps5.a" \
     -DSW_GLSLANG_PARENT="$glslang" >&2
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$tree/build" -j1 --target ncnn >&2
+PS5_PAYLOAD_SDK="$sdk" cmake --build "$tree/build" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target ncnn >&2
 printf '%s\n' "$tree"
