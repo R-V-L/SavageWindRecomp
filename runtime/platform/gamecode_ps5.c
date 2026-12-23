@@ -333,7 +333,8 @@ static void report_progress(void *context, const char *stage, size_t done, size_
         }
     }
     if ((!strcmp(stage, "compile") || !strcmp(stage, "cache")) && done && done % 100 == 0)
-        fprintf(stderr, "[gamecode] compiling %zu of %zu%s\n", done, total ? total : 996,
+        fprintf(stderr, "[gamecode] compiling %zu of %zu%s\n", done,
+                total ? total : (size_t)GAMECODE_PROGRESS_ESTIMATE,
                 !strcmp(stage, "cache") ? " (cache hit)" : "");
     if (state->callback) state->callback(state->context, stage, done, total);
 }

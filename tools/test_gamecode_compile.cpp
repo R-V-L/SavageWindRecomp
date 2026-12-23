@@ -92,9 +92,11 @@ static int store(void *context, const uint8_t key[32], const void *data, size_t 
     ++cache.stores;
     return 0;
 }
-static void progress(void *context, const char *stage, size_t done, size_t)
+static void progress(void *context, const char *stage, size_t done, size_t total)
 {
     Cache &cache = *static_cast<Cache *>(context);
+    if (total && done > total)
+        throw std::runtime_error("progress exceeds total during " + std::string(stage));
     if (!std::strcmp(stage, "generate") && done == 0)
         cache.gen_start = Clock::now();
     if (!std::strcmp(stage, "generate") && done == 3)

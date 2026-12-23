@@ -32,6 +32,10 @@ typedef struct GameCodeObjectCache {
 
 typedef void (*GameCodeProgress)(void *context, const char *stage, size_t done, size_t total);
 
+/* Objects generated from the supported 1.9.0 game files; progress events carry total 0 until generation has
+ * submitted them all. */
+#define GAMECODE_PROGRESS_ESTIMATE 1097
+
 typedef struct GameCodeObjects {
     GameLinkObject *objects;
     size_t count;

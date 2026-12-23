@@ -1,6 +1,7 @@
 // PS5 game entry: the game on its guest thread, the VideoOut window and renderer on the main thread (ui_run).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../control.h"
+#include "../gamecode_compile.h"
 #include "../gamelib.h"
 #include "../hle.h"
 #include "../kernel.h"
@@ -439,7 +440,7 @@ static bool first_start_gamecode(char *why, size_t why_size) {
         int stage = atomic_load(&g_gamecode.stage);
         int done = atomic_load(&g_gamecode.done);
         int total = atomic_load(&g_gamecode.total);
-        if (stage == 2 && !total) total = 996;
+        if (stage == 2 && !total) total = GAMECODE_PROGRESS_ESTIMATE;
         float part = total > 0 ? (float)done / (float)total : 0;
         if (part > 1) part = 1;
         float fraction = game_done && g_gamecode.success ? 1 :
