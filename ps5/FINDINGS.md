@@ -1905,3 +1905,60 @@ visual/log error appeared.
 Console cleanup: user `savagewind.ini` restored byte-for-byte (`439abb…`), benchmark marker/directory, temporary
 `ps5vkctl`/`klogsrv` payloads, processes and `/data/ps5vkctl.log` removed; user `save/`, `import/`, caches and
 `local/lpz_framegen-4` / `local/capturesps5` kept. New eboot remains installed at `/data/homebrew/PPSA90212/`.
+
+## 2026-12-22 — PS5 game-code -O2 and skipped HDR present copy
+
+Follow-up from the code-side power review:
+- `2886707`: the console game-code compiler in `runtime/gamecode_compile.cpp` now emits `-O2` (was `-O1`; the
+  desktop's `GENOPT`). The 1.9.0 game generates 1,097 C objects; after the one-time object-cache rebuild all 1,097
+  are cache hits on later runtime changes. The final runtime-identity rebuild took 720.168 s (`generation 704.216 s`,
+  `link 0.612 s`, `save 6.417 s`; `object_cache_hits=1097`, `misses=0`).
+- `f0e8371`: a fresh native-4K GPU profile showed the game's single full-screen copy from its float 10-bit/16F final
+  image into the 8-bit presented image at **1.922 ms / 16% of the GPU frame** (`fs 90b79e85a3d120e3`, pass 1 color
+  1920x1080 fmt 0x25). `device.c` already presents the float picture for HDR10 when frame generation is off. The draw
+  is now skipped on PS5 when `vk_hdr_present_wanted()` is true (HDR10, frame generation off, boot picture gone) and
+  the draw is the full-screen single-source copy with no depth/gmem writes. `vk_hdr_copy_skipped()` makes
+  `collect_ground_copy` skip that frame, and `collectibles_ground_ready()` keeps the copy while map ground hints ask
+  for it. Other platforms retain the copy for fallback/control screenshots. The 8-bit image is not used for HDR
+  presentation; the HDR path samples the recorded float source directly.
+- `d45a4d0`: fixed the first-start progress display (`main_ps5.c`, `gamecode_ps5.c`): it hard-coded 996 objects, so
+  after 996 it showed counts like `1075 of 996`; it now uses `GAMECODE_PROGRESS_ESTIMATE` 1097 until generation
+  submits all files, then the exact count. `test_gamecode_compile.cpp` now checks `done <= total` in progress
+  callbacks.
+
+Runtime PGO/ThinLTO was assessed but not included: the shipped `tools/pgo/runtime.profdata` is a Clang 23 profile
+and is rejected by the PS5's Clang 18 (`unsupported instrumentation profile format version`), and generating/training
+a new on-console profile requires an instrumented payload/storage path and a representative training route. CPU load
+was unchanged by `-O2`/the HDR change (below), so this was left as a separate experiment.
+
+Built from `d45a4d0` with `PS5_GAMECODE=console bash ps5/tools/build-game.sh`: eboot
+`8e7d466cbf593764e20c3da44496b5f326cacd8230a48b48424f079716f7e7bc` (144,219,181 bytes), storagebroker unchanged
+`61ba83fa96c9966322071be136144d5e85982367fa01cf527895f47f6137ec433`. Deployed to `/data/homebrew/PPSA90212/eboot.bin`
+and verified by SHA-256. The first launch rebuilt the game-code cache (identity mismatch; 1,097 object cache hits /
+0 misses, 720.168 s, image 504.8 MB) and reached the title; warm launches load the cached image and run the route in
+~127 s. No fatal, device-loss, shader or cache errors appeared.
+
+60 s Great Plateau camera route at the user's settings (upscaler off/native 3840x2160, HDR on, Full overlay, 59.94 Hz;
+20 s settling; evidence `ps5/evidence/opt/bench-072-code2-*.txt`):
+
+| Build / run | GPU ms | render ms | guest ms | rails total | GPU rail | CPU total / game | CPU / SoC °C |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| old `ee81a21`, `spin_waits = 0` a / b | 10.77 / 10.69 | 10.38 / 10.36 | 36.89 / 36.66 | 155.96 / 158.18 W | 65.03 / 65.97 W | 26.6/19.7, 26.3/19.6 % | 67/55, 71/58 |
+| new `f0e8371` cold1 | 9.77 | 12.02 | 34.71 | 139.37 W | 57.11 W | 26.6 / 19.7 % | 63 / 51 |
+| new `f0e8371` warm1 | 9.70 | 11.95 | 34.83 | 140.08 W | 57.25 W | 26.6 / 19.7 % | 65 / 53 |
+| final `d45a4d0` cold + benchmark | 9.46 | 11.97 | 34.88 | 138.86 W | 56.91 W | 26.4 / 19.7 % | 63 / 51 |
+
+All runs: 3,596 frames, mean frame time 16.683 ms, 88.9% on time, 0 hitches, 59.9 fps. GPU frame time fell
+1.09 ms on average (10.73 → 9.64 ms, -10.2%) and GPU rail fell 8.4 W (65.5 → 57.1 W, -12.8%), matching the removed
+GPU copy work. Total rails fell 17.6 W (157.1 → 139.4 W) with CPU/SoC 4–6 °C cooler, so the non-GPU part may include
+cooler-running/ambient effect; CPU total/game load stayed 26.4–26.6% / 19.7%. Guest threads fell ~2.0 ms
+(36.8 → 34.8 ms) while the render thread rose ~1.6 ms (10.4 → 12.0 ms), leaving total CPU load and frame pacing
+unchanged. The progress display now shows `Compiling X of 1097` for the 1.9.0 files (not 996), resolving into the
+exact count after generation.
+
+Host checks passed after the changes: `bash tools/test_ps5_triage.sh`, `python3 tools/i18n_check.py`,
+`make -C ps5/storagebroker host-test`. Console validation used `ps5vkctl` (temporary local slot); the user's current
+savagewind.ini (hash `16853a20…`, 5150 bytes) was preserved byte-for-byte at the end, along with `save/`, `import/`,
+and user payloads. Benchmark marker/directory and the temporary `ps5vkctl` slot/listener were removed after testing;
+the new eboot remains installed. (This console reboot moved from `192.168.1.37` to `192.168.1.19`; `ftpsrv` was
+loaded from its existing repo slot for file transfer.)

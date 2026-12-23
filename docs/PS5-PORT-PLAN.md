@@ -983,6 +983,16 @@ its UI composite to the panel rect; its benchmark effect was within noise and no
 Console eboot `22bfde1f…` (144,350,221 bytes); warm game-code load 4.185 s / title 13.758 s after one identity-mismatch
 rebuild (723.249 s). Evidence: `ps5/evidence/opt/bench-072-code-*.txt`, details in `ps5/FINDINGS.md`.
 
+## 2026-12-22 — game-code -O2 and HDR present-copy skip
+
+Console game-code `-O2` (`2886707`) and a PS5-only skip of the game's full-screen HDR present copy (`f0e8371`) were
+built and measured at native 4K/HDR/Full overlay/60 fps; `d45a4d0` fixes the progress total to the true 1.9.0 count
+(1,097 instead of stale 996). Final eboot `8e7d466c…` (144,219,181 bytes); final runtime-identity rebuild 720.2 s
+with 1,097 object-cache hits/0 misses. Three benchmark runs gave GPU 9.46–9.77 ms (old 10.69–10.77 ms), GPU rail
+56.9–57.3 W (old 65.0–66.0 W), total rails 138.9–140.1 W (old 156.0–158.2 W), same 3,596 frames / 16.683 ms mean /
+88.9% on time / 0 hitches / 59.9 fps; CPU total/game load stayed ~26.5% / 19.7% (guest 34.7–34.9 ms, render
+12.0 ms). Evidence `ps5/evidence/opt/bench-072-code2-*.txt`, details and PGO/ThinLTO note in `ps5/FINDINGS.md`.
+
 ## Risks
 
 | Risk | Impact | Mitigation |
