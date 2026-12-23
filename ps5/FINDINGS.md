@@ -1956,6 +1956,13 @@ cooler-running/ambient effect; CPU total/game load stayed 26.4–26.6% / 19.7%. 
 unchanged. The progress display now shows `Compiling X of 1097` for the 1.9.0 files (not 996), resolving into the
 exact count after generation.
 
+The console's saved `savagewind.ini` at test time had `upscaler = off` (internal 3840x2160) and `output = auto`; a
+separate run with a temporary `upscaler = fsr1`, `upscaler_quality = quality` confirmed the same improvement at
+2560x1440 internal → 4K (`bench-072-code2-fsr1-quality.txt`): GPU 7.59 ms (old matrix 8.38 ms), GPU rail 47.0 W
+(old 53.2 W), total rails 117.8 W (old 132.8 W), render 11.78 ms, guest 33.45 ms, CPU 23.4/19.0%, 60/49 °C,
+59.9 fps / 88.9% on time / 0 hitches. The user's exact saved ini (`16853a20…`, `upscaler = off`) was restored
+afterward; the FSR1 test did not change user settings.
+
 Host checks passed after the changes: `bash tools/test_ps5_triage.sh`, `python3 tools/i18n_check.py`,
 `make -C ps5/storagebroker host-test`. Console validation used `ps5vkctl` (temporary local slot); the user's current
 savagewind.ini (hash `16853a20…`, 5150 bytes) was preserved byte-for-byte at the end, along with `save/`, `import/`,

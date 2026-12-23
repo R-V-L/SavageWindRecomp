@@ -991,7 +991,10 @@ built and measured at native 4K/HDR/Full overlay/60 fps; `d45a4d0` fixes the pro
 with 1,097 object-cache hits/0 misses. Three benchmark runs gave GPU 9.46–9.77 ms (old 10.69–10.77 ms), GPU rail
 56.9–57.3 W (old 65.0–66.0 W), total rails 138.9–140.1 W (old 156.0–158.2 W), same 3,596 frames / 16.683 ms mean /
 88.9% on time / 0 hitches / 59.9 fps; CPU total/game load stayed ~26.5% / 19.7% (guest 34.7–34.9 ms, render
-12.0 ms). Evidence `ps5/evidence/opt/bench-072-code2-*.txt`, details and PGO/ThinLTO note in `ps5/FINDINGS.md`.
+12.0 ms). At FSR 1 Quality (2560x1440 internal → 4K, temporary test ini): GPU **7.59 ms** (old 8.38 ms), GPU rail
+**47.0 W** (old 53.2 W), total rails **117.8 W** (old 132.8 W), 59.9 fps / 0 hitches. Evidence:
+`ps5/evidence/opt/bench-072-code2-*.txt`, details and PGO/ThinLTO note in `ps5/FINDINGS.md`. The saved console ini
+had `upscaler = off`; it was restored unchanged after the FSR1 test.
 
 ## Risks
 
