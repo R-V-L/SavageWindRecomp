@@ -318,26 +318,15 @@ bool bind_is_default_slot(int dev, int slot) {
 }
 
 // The confirm button (Controls page): the controller's east face button is Switch A (Circle on a PlayStation pad: the
-// Switch layout, the default) or its south one (Cross). Only A and B change places, and the actions on them move with
-// them; X and Y keep their bindings (the raw Switch layer and the prompts: runtime/nvn/glyphs.c). The button and action
-// bindings carry it (savagewind.ini bind_pad_* / act_pad_* lines).
-bool bind_confirm_south(void) { return g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH; }
+// Switch layout, the default) or its south one (Cross). Only the Interact (confirm) and Cancel (back) actions swap;
+// the raw Switch layer and every other action stay as they are (savagewind.ini act_pad_* lines).
+bool bind_confirm_south(void) { return g_act_pad[ACT_INTERACT] == SDL_GAMEPAD_BUTTON_SOUTH; }
 void bind_set_confirm_south(bool south) {
     if (bind_confirm_south() == south) return;
-    const int old_a = g_bind_pad[BIND_A], old_b = g_bind_pad[BIND_B];
-    g_bind_pad[BIND_A] = (int16_t)old_b, g_bind_pad[BIND_B] = (int16_t)old_a;
-    for (int id = 0; id < ACT_COUNT; id++) {
-        if (act_hidden(id)) continue;  // (no row of their own: they go on following their Switch input)
-        const int sw = act_switch_button(id);
-        if (sw != BIND_A && sw != BIND_B) continue;  // (X and Y stay as they are)
-        int h = g_act_pad[id], to = h;
-        if (h == old_a) to = old_b;
-        else if (h == old_b) to = old_a;
-        if (to != h) act_set(BIND_DEV_PAD, id, to >= 0 ? to : ACT_NONE);
-    }
-    LOG("[input] confirm button: %s (controller A %s, B %s, X %s, Y %s)\n", south ? "south" : "east (Switch layout)",
-        k_pad_ini[g_bind_pad[BIND_A]], k_pad_ini[g_bind_pad[BIND_B]], k_pad_ini[g_bind_pad[BIND_X]],
-        k_pad_ini[g_bind_pad[BIND_Y]]);
+    act_set(BIND_DEV_PAD, ACT_INTERACT, south ? SDL_GAMEPAD_BUTTON_SOUTH : ACT_FOLLOW);
+    act_set(BIND_DEV_PAD, ACT_CANCEL, south ? SDL_GAMEPAD_BUTTON_EAST : ACT_FOLLOW);
+    LOG("[input] confirm button: %s (Interact %s, Cancel %s)\n", south ? "south" : "east (Switch layout)",
+        k_pad_ini[g_act_pad[ACT_INTERACT]], k_pad_ini[g_act_pad[ACT_CANCEL]]);
 }
 
 
@@ -738,6 +727,18 @@ bool act_is_default(int id) {
          g_act_key2[id] == ACT_NONE && g_act_pad2[id] == ACT_NONE);
 }
 
+// The confirm-button option moves only Interact and Cancel while other A/B actions stay on the raw layer.
+static bool act_confirm_isolated(void) {
+    if (g_act_pad[ACT_INTERACT] != SDL_GAMEPAD_BUTTON_SOUTH || g_act_pad[ACT_CANCEL] != SDL_GAMEPAD_BUTTON_EAST)
+        return false;
+    for (int id = 0; id < ACT_COUNT; id++) {
+        if (act_hidden(id) || id == ACT_INTERACT || id == ACT_CANCEL) continue;
+        const int sw = act_switch_button(id);
+        if ((sw == BIND_A || sw == BIND_B) && g_act_pad[id] == act_default(BIND_DEV_PAD, id)) return true;
+    }
+    return false;
+}
+
 // The raw Switch input b (not a face button) is bound to something other than its defaults. In play the game reads
 // those slots for actions at their factory defaults, so Call horse moved with Magnesis: pull closer and Aim rune with
 // Menu: previous tab. The face buttons need none of this: in play act_gameplay_buttons builds them from the actions.
@@ -828,6 +829,10 @@ static void act_migrate(int dev, int slot) {
 
 int act_prompt_host(int dev, int sw) {
     const int16_t *actions = dev == BIND_DEV_PAD ? g_act_pad : g_act_key;
+    if (dev == BIND_DEV_PAD && act_confirm_isolated() && (sw == BIND_A || sw == BIND_B)) {
+        int h = actions[sw == BIND_A ? ACT_INTERACT : ACT_CANCEL];
+        return h == ACT_NONE ? -1 : h;
+    }
     int host = -1;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (act_hidden(id) || act_switch_button(id) != sw) continue;
@@ -893,6 +898,14 @@ static bool act_held_host(int id, int (*held)(int scancode), uint32_t host) {
            (p2 >= 0 && p2 < PADB_HOST_COUNT && (host >> p2 & 1));
 }
 
+// While Interact and Cancel alone are swapped, the other A/B actions keep the raw layer buttons.
+static bool face_default_held(int sw, int (*held)(int scancode), uint32_t host) {
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (!act_hidden(id) && act_switch_button(id) == sw &&
+            g_act_pad[id] == act_default(BIND_DEV_PAD, id) && act_held_host(id, held, host)) return true;
+    return false;
+}
+
 // During gameplay, decouple in-game action buttons (Y/X/A/B) from raw menu rebinds
 // so that rebinding a menu slot (e.g. "Menu: sort / sensor") never hijacks actions in play.
 // Only the raw keyboard/pad mask is rewritten; script/console/cursor/auto-continue bits stay untouched.
@@ -901,10 +914,12 @@ uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t 
     if (act_held_host(3, held, host) || act_held_host(36, held, host)) raw |= 1ull << BIND_Y;
     // (With the game's Swap jump and cancel it reads Jump on B and Sprint / Cancel on X: Sprint moved to L3 set B and
     // jumped as well, #1468)
-    const bool swap = a_jump_swap;
+    const bool swap = a_jump_swap, confirm = act_confirm_isolated();
     if (act_held_host(2, held, host)) raw |= 1ull << (swap ? BIND_B : BIND_X);
-    if (act_held_host(0, held, host)) raw |= 1ull << BIND_A;
-    if (act_held_host(12, held, host) || act_held_host(14, held, host)) raw |= 1ull << (swap ? BIND_X : BIND_B);
+    if (confirm ? face_default_held(BIND_A, held, host) : act_held_host(ACT_INTERACT, held, host)) raw |= 1ull << BIND_A;
+    if (confirm ? face_default_held(BIND_B, held, host)
+                : act_held_host(ACT_SPRINT, held, host) || act_held_host(ACT_CANCEL, held, host))
+        raw |= 1ull << (swap ? BIND_X : BIND_B);
     // ZL and ZR too, once Guard / lock on (13) or Bow (18) answers from its own bindings: the game also reads ZL and
     // ZR as buttons, not only through those actions (the shield held up, the lock-on kept), so a moved Menu: previous
     // tab 2 / next tab 2 went on guarding in play and Guard's own key did half of it (#1103). Factory defaults leave

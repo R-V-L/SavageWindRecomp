@@ -622,68 +622,67 @@ static void swap_ab_sets_the_xbox_convention(void) {
     bind_reset(BIND_DEV_PAD);
 }
 
-static void confirm_south_swaps_only_ab_and_their_actions(void) {
+static void confirm_south_swaps_only_interact_and_cancel(void) {
     const int south = SDL_GAMEPAD_BUTTON_SOUTH, east = SDL_GAMEPAD_BUTTON_EAST;
     const int north = SDL_GAMEPAD_BUTTON_NORTH, west = SDL_GAMEPAD_BUTTON_WEST;
+    const int interact = 0, cancel = 14;
     bind_reset(BIND_DEV_PAD);
     act_reset();
     assert(!bind_confirm_south());
+    int16_t raw[BIND_KEY_COUNT], actions[ACT_COUNT];
+    memcpy(raw, g_bind_pad, sizeof raw);
+    memcpy(actions, g_act_pad, sizeof actions);
     bind_set_confirm_south(true);
     assert(bind_confirm_south());
-    assert(g_bind_pad[BIND_A] == south && g_bind_pad[BIND_B] == east);
-    assert(g_bind_pad[BIND_X] == north && g_bind_pad[BIND_Y] == west);
-    for (int id = 0; id < ACT_COUNT; id++) {
-        if (act_hidden(id)) continue;
-        int sb = act_switch_button(id);
-        if (sb == BIND_A) assert(g_act_pad[id] == south);
-        else if (sb == BIND_B) assert(g_act_pad[id] == east);
-        else if (sb == BIND_X) assert(g_act_pad[id] == north);
-        else if (sb == BIND_Y) assert(g_act_pad[id] == west);
-    }
-    // The prompt characters follow the same buttons as the actions that actually run in play.
+    // The raw Switch layer and every other action stay as they were.
+    assert(!memcmp(raw, g_bind_pad, sizeof raw));
+    assert(g_bind_pad[BIND_A] == east && g_bind_pad[BIND_B] == south);
+    assert(g_act_pad[interact] == south && g_act_pad[cancel] == east);
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (id != interact && id != cancel) assert(g_act_pad[id] == actions[id]);
     assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == south && act_prompt_host(BIND_DEV_PAD, BIND_B) == east);
     assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == north && act_prompt_host(BIND_DEV_PAD, BIND_Y) == west);
+    // Other A/B actions keep their layer buttons (they are answered from the raw bits).
     assert(act_gameplay_buttons(0, NULL, 1u << north) == 1ull << BIND_X);  // Triangle: Jump (unchanged)
     assert(act_gameplay_buttons(0, NULL, 1u << west) == 1ull << BIND_Y);   // Square: Attack (unchanged)
-    assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_A);  // Cross: Interact
-    assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_B);   // Circle: Cancel / Sprint
+    assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_A);   // Circle: the other A-layer actions
+    assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_B);  // Cross: the other B-layer actions
     host(0, 0, 1u << south);
     poll_actions(true);
-    assert(hold(INTERACT) == 1 && hold(CANCEL) == 0);
+    assert(hold(interact) == 1 && hold(cancel) == 0);
     host(0, 0, 1u << east);
     poll_actions(true);
-    assert(hold(INTERACT) == 0 && hold(CANCEL) == 1);
+    assert(hold(interact) == 0 && hold(cancel) == 1);
+    assert(hold(INTERACT) == -1 && hold(CANCEL) == -1);  // (other A/B actions are still factory defaults)
     host(0, 0, 1u << north);
     poll_actions(true);
-    assert(hold(JUMP) == -1 && hold(ATTACK) == -1);  // (factory defaults: the game answers from its X / Y input)
-    host(0, 0, 1u << west);
-    poll_actions(true);
-    assert(hold(JUMP) == -1 && hold(ATTACK) == -1);
+    assert(hold(interact) == 0 && hold(cancel) == 0 && hold(JUMP) == -1 && hold(ATTACK) == -1);
     host(0, 0, 0);
     poll_actions(true);
     bind_set_confirm_south(false);
     assert(!bind_confirm_south());
-    assert(g_bind_pad[BIND_A] == east && g_bind_pad[BIND_B] == south);
-    assert(g_bind_pad[BIND_X] == north && g_bind_pad[BIND_Y] == west);
+    assert(!memcmp(raw, g_bind_pad, sizeof raw));
+    assert(!memcmp(actions, g_act_pad, sizeof actions));
     for (int id = 0; id < ACT_COUNT; id++) assert(act_is_default(id));
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == east && act_prompt_host(BIND_DEV_PAD, BIND_B) == south);
     host(0, 0, 0);
     poll_actions(true);
-    assert(hold(INTERACT) == -1 && hold(CANCEL) == -1 && hold(JUMP) == -1 && hold(ATTACK) == -1);
-    // X / Y keep custom bindings and actions when the option changes
+    assert(hold(interact) == -1 && hold(cancel) == -1 && hold(JUMP) == -1 && hold(ATTACK) == -1);
+    // Custom bindings elsewhere stay untouched too.
     bind_set1(BIND_DEV_PAD, BIND_X, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     bind_set1(BIND_DEV_PAD, BIND_Y, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
     act_set(BIND_DEV_PAD, ATTACK, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    act_set(BIND_DEV_PAD, ACT_SPRINT, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    memcpy(raw, g_bind_pad, sizeof raw);
+    memcpy(actions, g_act_pad, sizeof actions);
     bind_set_confirm_south(true);
-    assert(g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER &&
-           g_bind_pad[BIND_Y] == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    assert(g_act_pad[JUMP] == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER &&
-           g_act_pad[ATTACK] == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    assert(!memcmp(raw, g_bind_pad, sizeof raw));
+    for (int id = 0; id < ACT_COUNT; id++)
+        if (id != interact && id != cancel) assert(g_act_pad[id] == actions[id]);
     bind_set_confirm_south(false);
-    assert(g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER &&
-           g_bind_pad[BIND_Y] == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    assert(g_act_pad[JUMP] == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER &&
-           g_act_pad[ATTACK] == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    assert(!memcmp(raw, g_bind_pad, sizeof raw));
+    assert(!memcmp(actions, g_act_pad, sizeof actions));
     bind_reset(BIND_DEV_PAD);
     act_reset();
 }
@@ -1124,7 +1123,7 @@ int main(void) {
     captures_allow_shared_action_inputs();
     host_pad_slots();
     swap_ab_sets_the_xbox_convention();
-    confirm_south_swaps_only_ab_and_their_actions();
+    confirm_south_swaps_only_interact_and_cancel();
     names_and_groups();
     a_conversation_answer_does_not_jump();
     guard_rebind_updates_hidden_lock_on();

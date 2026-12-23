@@ -1743,7 +1743,7 @@ void build_items(void) {
                        [](const Item &) { return g_settings.button_icons; },
                        [](const Item &, int x) { g_settings.button_icons = x; }, ICONS_AUTO));
     // The confirm button (runtime/hle/bindings.c): the Switch layout (A on the east face button: Circle, Xbox B) or the
-    // south one (Cross, Xbox A). A and B swap with their actions; X and Y stay as they are.
+    // south one (Cross, Xbox A). Only the confirm (Interact) and back (Cancel) actions swap; the layer stays.
     v.push_back(choice(P_CONTROLS, "Confirm button",
                        "Which button confirms (A). The other goes back.",
                        [](const Item &) { return 2; },

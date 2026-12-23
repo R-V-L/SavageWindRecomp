@@ -90,8 +90,8 @@ bool bind_ab_swapped(void);                    // A on the bottom face button an
 void bind_reset_slot(int slot);              // one input (or action: BIND_ACTION + id) back to its defaults, both devices
 bool bind_is_default(int dev);
 bool bind_is_default_slot(int dev, int slot);
-// The confirm button: the controller's south face button is Switch A (else, by default, its east one). Setting it swaps
-// the A / B bindings and the actions on them; X / Y stay as they are.
+// The confirm button: the controller's south face button is Switch A (else, by default, its east one). Setting it
+// swaps only the Interact (confirm) and Cancel (back) action bindings; the Switch layer and other actions stay as they are.
 bool bind_confirm_south(void);
 void bind_set_confirm_south(bool south);
 
@@ -166,7 +166,8 @@ int act_prompt_host(int dev, int sw);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
-#define ACT_SPRINT 12  // (the game's action numbers: "Sprint", bindings.c k_act_names)
+#define ACT_INTERACT 0  // (the game's action numbers: "Interact", bindings.c k_act_names)
+#define ACT_SPRINT 12
 #define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
 #define ACT_CANCEL 14
 #define ACT_CROUCH 17
