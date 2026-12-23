@@ -318,23 +318,21 @@ bool bind_is_default_slot(int dev, int slot) {
 }
 
 // The confirm button (Controls page): the controller's east face button is Switch A (Circle on a PlayStation pad: the
-// Switch layout, the default) or its south one (Cross). A and B swap, and X and Y with them, so the layout stays the
-// same shape; the actions on those four host buttons move with them (the raw Switch layer and the prompts already do:
-// runtime/nvn/glyphs.c). The button and action bindings carry it (savagewind.ini bind_pad_* / act_pad_* lines).
+// Switch layout, the default) or its south one (Cross). Only A and B change places, and the actions on them move with
+// them; X and Y keep their bindings (the raw Switch layer and the prompts: runtime/nvn/glyphs.c). The button and action
+// bindings carry it (savagewind.ini bind_pad_* / act_pad_* lines).
 bool bind_confirm_south(void) { return g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH; }
 void bind_set_confirm_south(bool south) {
     if (bind_confirm_south() == south) return;
-    static const int slots[4] = {BIND_A, BIND_B, BIND_X, BIND_Y};
-    int old[4], moved[4];
-    for (int i = 0; i < 4; i++) old[i] = g_bind_pad[slots[i]];
-    moved[0] = old[1], moved[1] = old[0], moved[2] = old[3], moved[3] = old[2];
-    for (int i = 0; i < 4; i++) g_bind_pad[slots[i]] = (int16_t)moved[i];
+    const int old_a = g_bind_pad[BIND_A], old_b = g_bind_pad[BIND_B];
+    g_bind_pad[BIND_A] = (int16_t)old_b, g_bind_pad[BIND_B] = (int16_t)old_a;
     for (int id = 0; id < ACT_COUNT; id++) {
         if (act_hidden(id)) continue;  // (no row of their own: they go on following their Switch input)
+        const int sw = act_switch_button(id);
+        if (sw != BIND_A && sw != BIND_B) continue;  // (X and Y stay as they are)
         int h = g_act_pad[id], to = h;
-        if (h >= 0)
-            for (int i = 0; i < 4; i++)
-                if (h == old[i]) { to = moved[i]; break; }
+        if (h == old_a) to = old_b;
+        else if (h == old_b) to = old_a;
         if (to != h) act_set(BIND_DEV_PAD, id, to >= 0 ? to : ACT_NONE);
     }
     LOG("[input] confirm button: %s (controller A %s, B %s, X %s, Y %s)\n", south ? "south" : "east (Switch layout)",

@@ -2,7 +2,7 @@
 // Regenerate the list of texts it lacks with tools/i18n_check.py --missing ja.
 T("Create belongs to the PS5 system and cannot be bound.", "クリエイトボタンはPS5システム専用のため割り当てられません。")
 T("Confirm button", "決定ボタン")
-T("Which button confirms (A). The other goes back; X and Y swap too.", "決定（A）に使うボタンを選びます。もう一方は戻るになり、XとYも入れ替わります。")
+T("Which button confirms (A). The other goes back.", "決定（A）に使うボタンを選びます。もう一方は戻るになります。")
 T("(Switch layout)", "（Switch配列）")
 T("Sharp game text", "ゲーム内テキストを鮮明に")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.",

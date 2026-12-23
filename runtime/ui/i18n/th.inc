@@ -2,8 +2,8 @@
 // Regenerate the list of texts it lacks with tools/i18n_check.py --missing th.
 T("Create belongs to the PS5 system and cannot be bound.", "ปุ่มสร้างเป็นของระบบ PS5 และไม่สามารถกำหนดได้")
 T("Confirm button", "ปุ่มยืนยัน")
-T("Which button confirms (A). The other goes back; X and Y swap too.",
-  "เลือกปุ่มยืนยัน (A) อีกปุ่มจะใช้ย้อนกลับ และ X กับ Y จะสลับกันด้วย")
+T("Which button confirms (A). The other goes back.",
+  "เลือกปุ่มยืนยัน (A) อีกปุ่มจะใช้ย้อนกลับ")
 T("(Switch layout)", "(รูปแบบ Switch)")
 T("Sharp game text", "ข้อความเกมคมชัด")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.",

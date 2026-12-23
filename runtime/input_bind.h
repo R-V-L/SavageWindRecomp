@@ -91,7 +91,7 @@ void bind_reset_slot(int slot);              // one input (or action: BIND_ACTIO
 bool bind_is_default(int dev);
 bool bind_is_default_slot(int dev, int slot);
 // The confirm button: the controller's south face button is Switch A (else, by default, its east one). Setting it swaps
-// the A / B and X / Y bindings.
+// the A / B bindings and the actions on them; X / Y stay as they are.
 bool bind_confirm_south(void);
 void bind_set_confirm_south(bool south);
 

@@ -3,8 +3,8 @@
 T("Create belongs to the PS5 system and cannot be bound.",
   "Кнопка создания принадлежит системе PS5 и не может быть назначена.")
 T("Confirm button", "Кнопка подтверждения")
-T("Which button confirms (A). The other goes back; X and Y swap too.",
-  "Кнопка подтверждения (A). Другая выполняет возврат; X и Y тоже меняются местами.")
+T("Which button confirms (A). The other goes back.",
+  "Кнопка подтверждения (A). Другая выполняет возврат.")
 T("(Switch layout)", "(Раскладка Switch)")
 T("Sharp game text", "Чёткий текст игры")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.",

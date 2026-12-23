@@ -2,7 +2,7 @@
 // Regenerate the list of texts it lacks with tools/i18n_check.py --missing zh-Hans.
 T("Create belongs to the PS5 system and cannot be bound.", "创建按钮属于 PS5 系统，无法绑定。")
 T("Confirm button", "确认按钮")
-T("Which button confirms (A). The other goes back; X and Y swap too.", "选择用于确认（A）的按钮。另一个按钮用于返回；X 和 Y 也会互换。")
+T("Which button confirms (A). The other goes back.", "选择用于确认（A）的按钮。另一个按钮用于返回。")
 T("(Switch layout)", "（Switch 布局）")
 T("Sharp game text", "清晰的游戏文字")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.", "在 4K 下锐化已识别的游戏字体纹理。启用后请重启。")

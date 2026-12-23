@@ -3,8 +3,8 @@
 T("Create belongs to the PS5 system and cannot be bound.",
   "Il tasto crea appartiene al sistema PS5 e non può essere assegnato.")
 T("Confirm button", "Tasto di conferma")
-T("Which button confirms (A). The other goes back; X and Y swap too.",
-  "Il tasto che conferma (A). L’altro torna indietro; anche X e Y vengono scambiati.")
+T("Which button confirms (A). The other goes back.",
+  "Il tasto che conferma (A). L’altro torna indietro.")
 T("(Switch layout)", "(Schema Switch)")
 T("Sharp game text", "Testo di gioco nitido")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.",
