@@ -282,6 +282,34 @@ static std::string _battle_info(const PatchContext &ctx, uint64_t a, uint64_t wh
         std::string(": the battle info's count (enemies in battle: Cheats) *"
             "/"));
 }
+static std::string _link_speed(const PatchContext &ctx, uint64_t a, uint64_t kind)
+{
+    auto w = word(ctx, a);
+    validate((w == ((kind == 0) ? 505990152 : 505430024)), a, word(ctx, a));
+    auto src = ((kind == 0) ? std::string("(uint32_t)c->v[COND_GT(c) ? 0 : 8]") : std::string("(uint32_t)c->v[0]"));
+    return (std::string("{ extern float rt_link_speed(int, float); union { uint3"
+            "2_t u; float f; } r = { .u = ") +
+        to_text(src) +
+        std::string(" }; r.f = rt_link_speed(") +
+        to_text(kind) +
+        std::string(", r.f); c->v[8] = r.u; }  /* ") +
+        hex(a) +
+        std::string(": Link's ") +
+        to_text((std::vector<std::string>{std::string("running"), std::string("swimming"), std::string("climbing")}[kind])) +
+        std::string(" rate: Cheats */"));
+}
+static std::string _armor_resist(const PatchContext &ctx, uint64_t a, uint64_t kind)
+{
+    validate((word(ctx, a) == _sub_sp(80)), a, word(ctx, a));
+    return (std::string("{ extern int rt_armor_resist(int); int level = rt_armor"
+            "_resist(") +
+        to_text(kind) +
+        std::string("); if (level) { c->x[0] = (uint32_t)level; return; } c-"
+            ">sp -= 0x50; }  /* ") +
+        hex(a) +
+        std::string(": sub sp, sp, #0x50 (an armor effect's level: Cheats > "
+            "Protection) */"));
+}
 static std::string _act_query(const PatchContext &ctx, uint64_t a, uint64_t kind)
 {
     validate((word(ctx, a) == 2847833085), a, word(ctx, a));
@@ -298,6 +326,26 @@ static std::string _act_query(const PatchContext &ctx, uint64_t a, uint64_t kind
         to_text((kind ? std::string("pressed") : std::string("held"))) +
         std::string(" query of an action) */"));
 }
+static std::string _save_wait(const PatchContext &ctx, uint64_t a, uint64_t state, uint64_t word_, const std::string & op)
+{
+    validate((word(ctx, a) == word_), a, word(ctx, a));
+    return (std::string("{ ST32(c->x[19] + 0x3c, ") +
+        to_text(state) +
+        std::string("); ") +
+        to_text(op) +
+        std::string(" }  /* ") +
+        hex(a) +
+        std::string(": the save manager waits from here */"));
+}
+static std::string _sensor_plus_get(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4026565480), a, word(ctx, a));
+    auto page = adrp_page(word(ctx, a), a);
+    return (std::string("{ extern _Bool rt_sensor_plus_early(void); if (rt_senso"
+            "r_plus_early()) { c->x[0] = 1; return; } c->x[8] = ") +
+        hex(page) +
+        std::string("ull; }"));
+}
 static std::string _korok_radar_begin(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 3108002824), a, word(ctx, a));
@@ -308,15 +356,30 @@ static std::string _korok_radar_begin(const PatchContext &ctx, uint64_t a)
 static std::string _korok_panel_focus(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == _sub_sp(128)), a, word(ctx, a));
-    return std::string("{ extern _Bool rt_korok_panel_focus(Cpu *); if (rt_koro"
-            "k_panel_focus(c)) return; c->sp -= 0x80; }");
+    return std::string("{ extern void rt_korok_panel_focus(Cpu *); rt_korok_pan"
+            "el_focus(c); c->sp -= 0x80; }");
 }
-static std::string _korok_panel_select(const PatchContext &ctx, uint64_t a)
+static std::string _korok_picker_tick(const PatchContext &ctx, uint64_t a)
 {
-    validate((word(ctx, a) == 2847702013), a, word(ctx, a));
-    return std::string("{ extern void rt_korok_panel_select(Cpu *); rt_korok_pa"
-            "nel_select(c); c->sp -= 0x40; ST64(c->sp, c->x[29]); ST"
-            "64(c->sp + 8, c->x[30]); }");
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return std::string("{ extern _Bool rt_korok_picker_tick(Cpu *); if (rt_koro"
+            "k_picker_tick(c)) return; c->sp -= 0x20; ST64(c->sp, c-"
+            ">x[29]); ST64(c->sp + 8, c->x[30]); }");
+}
+static std::string _korok_picker_open(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2847833085), a, word(ctx, a));
+    return std::string("{ extern void rt_korok_picker_open(uint64_t); rt_korok_"
+            "picker_open(c->x[0]); c->sp -= 0x20; ST64(c->sp, c->x[2"
+            "9]); ST64(c->sp + 8, c->x[30]); }");
+}
+static std::string _korok_guides(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4183505504), a, word(ctx, a));
+    validate((word(ctx, (a + 28)) == 1384568584), a, word(ctx, a));
+    return std::string("{ extern void rt_korok_guides(Cpu *, uint64_t); rt_koro"
+            "k_guides(c, c->x[19] + 0x36b8); c->x[0] = LD64(c->x[19]"
+            " + 0x3670); }");
 }
 static std::string _korok_radar_update(const PatchContext &ctx, uint64_t a)
 {
@@ -854,12 +917,12 @@ static std::string _title_msg(const PatchContext &ctx, uint64_t a)
     validate((word(ctx, a) == _sub_sp(64)), a, word(ctx, a));
     auto title = ctx.sites.at(std::string("title_msg_file"));
     return (std::string("{ extern int rt_title_msg(uint64_t, uint64_t); extern _"
-            "Bool rt_korok_message(uint64_t, uint64_t, uint64_t); if"
-            " ((c->x[0] == ") +
+            "Bool rt_korok_message(Cpu *, uint64_t, uint64_t, uint64"
+            "_t); if ((c->x[0] == ") +
         hex(title) +
         std::string("ull && rt_title_msg(c->x[1], c->x[2])) || rt_korok_mess"
-            "age(c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; return; "
-            "} c->sp -= 0x40; }  /* ") +
+            "age(c, c->x[0], c->x[1], c->x[2])) { c->x[0] = 0; retur"
+            "n; } c->sp -= 0x40; }  /* ") +
         hex(a) +
         std::string(": sub sp, sp, #0x40 (message lookup) */"));
 }
@@ -1043,6 +1106,16 @@ static std::string _arrow_gravity(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": ldr s1, [x20, #0x108] (arrow gravity) */"));
 }
+static std::string _arrow_falls(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181734408), a, word(ctx, a));
+    return (std::string("{ extern int rt_arrow_falls(uint64_t); int falls = rt_a"
+            "rrow_falls(c->x[0]); if (falls >= 0) { c->x[0] = (uint3"
+            "2_t)falls; return; } c->x[8] = LD64(c->x[0] + 0x68); } "
+            " /* ") +
+        hex(a) +
+        std::string(": ldr x8, [x0, #0x68] (does the arrow fall?) */"));
+}
 static std::string _glide_overspeed_dec(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 505493504), a, word(ctx, a));
@@ -1117,6 +1190,25 @@ static std::string _stale_actor_flag(const PatchContext &ctx, uint64_t a)
             "or_link_valid(c->x[19])) { goto L_") +
         hex(no).substr(2) +
         std::string("; } c->x[8] = LD64(c->x[19] + 0x570); }"));
+}
+static std::string _stale_actor_aimed(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4177660512), a, word(ctx, a));
+    auto w = word(ctx, (a + 8));
+    validate(((w & 4294443039) == 905969664), a, word(ctx, a));
+    auto none = ((a + 8) + (sext(((w >> 5) & 16383), 14) * 4));
+    return (std::string("{ extern int rt_actor_link_valid(uint64_t); if (!rt_act"
+            "or_link_valid(c->x[0])) { goto L_") +
+        hex(none).substr(2) +
+        std::string("; } ST64(c->x[19] + 0x410, c->x[0]); }"));
+}
+static std::string _stale_actor_last(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181798504), a, word(ctx, a));
+    return std::string("{ extern int rt_actor_link_valid(uint64_t); uint64_t la"
+            "st = LD64(c->x[19] + 0x408); if (last && !rt_actor_link"
+            "_valid(last)) ST64(c->x[19] + 0x408, 0); c->x[8] = LD64"
+            "(c->x[19] + 0x258); }");
 }
 static std::string _stale_actor_ai_msg(const PatchContext &ctx, uint64_t a)
 {
@@ -1229,6 +1321,26 @@ static std::string _phys_motion_tick(const PatchContext &ctx, uint64_t a)
         to_text(motion) +
         std::string(", #0xd] (body: deactivation check counter) */"));
 }
+static std::string _as_trigger_wait(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181897856), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_as_trigger_wait(uint64_t, uint64_t"
+            "); c->x[0] = rt_as_trigger_wait(c->x[19], LD64(c->x[20]"
+            " + 0x560)); }  /* ") +
+        hex(a) +
+        std::string(": ldr x0, [x20, #0x560] (event action: wait for an anim"
+            "ation's mark) */"));
+}
+static std::string _climb_grip_still(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175726371), a, word(ctx, a));
+    return (std::string("{ extern float rt_climb_grip_still(float); union { uint"
+            "32_t u; float f; } m = { .u = LD32(c->x[9] + 0x9bc) }; "
+            "m.f = rt_climb_grip_still(m.f); c->v[3] = m.u; }  /* ") +
+        hex(a) +
+        std::string(": ldr s3, [x9, #0x9bc] (climbing: a sideways offset tak"
+            "en as none) */"));
+}
 static std::string _snd_frame_floor(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 506204161), a, word(ctx, a));
@@ -1238,6 +1350,28 @@ static std::string _snd_frame_floor(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": fmov s1, #0.5 (sound frame: floor of the delta frame)"
             " */"));
+}
+static std::string _snd_fade_frames(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 505420032), a, word(ctx, a));
+    return (std::string("{ extern float rt_snd_fade_frame(float); union { uint32"
+            "_t u; float f; } s = { .u = (uint32_t)c->v[0] }; s.f = "
+            "rt_snd_fade_frame(s.f); c->v[0] = s.u; } rt_fdiv_s(c, 0"
+            ", 8, 0);  /* ") +
+        hex(a) +
+        std::string(": fdiv s0, s8, s0 (a sound fade: seconds to 30ths) */"));
+}
+static std::string _fx_shader_step(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 755339520), a, word(ctx, a));
+    return (std::string("{ extern float rt_fx_shader_step(float, unsigned); unio"
+            "n { uint32_t u; float f; } s = { .u = (uint32_t)c->v[0]"
+            " }; s.f = rt_fx_shader_step(s.f, LD8(LD64(c->x[1] + 0x9"
+            "8) + 0x752)); ST32(c->x[8] + 0x2c, s.u); ST32(c->x[8] +"
+            " 0x30, (uint32_t)c->v[4]); }  /* ") +
+        hex(a) +
+        std::string(": stp s0, s4, [x8, #0x2c] (an emitter's frame length fo"
+            "r its shaders) */"));
 }
 static std::string _gui_speed(const PatchContext &ctx, uint64_t a)
 {
@@ -1421,6 +1555,14 @@ static std::string _enemy_regen(const PatchContext &ctx, uint64_t a)
         hex(target) +
         std::string(" (an enemy heals) */"));
 }
+static std::string _blss(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2852127715), a, word(ctx, a));
+    return (std::string("{ extern int rt_blss(void); c->x[3] = rt_blss() ? 0ull "
+            ": c->x[0]; }  /* ") +
+        hex(a) +
+        std::string(": mov x3, x0 (the group the step-up ray ignores) */"));
+}
 static std::string _cook_great_success(const PatchContext &ctx, uint64_t a)
 {
     auto w = word(ctx, a);
@@ -1538,6 +1680,31 @@ static std::string _placement_pool_size(const PatchContext &ctx, uint64_t a)
         std::string(": ldur w2, [x29, #-4] (placement: room in the pool of p"
             "laced objects) */"));
 }
+static std::string _placement_list_add(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 692072779), a, word(ctx, a));
+    return (std::string("{ extern void rt_placement_add(uint32_t, uint32_t, uint"
+            "32_t); c->x[11] = LD32(c->x[10]); c->x[12] = LD32(c->x["
+            "10] + 4); rt_placement_add((uint32_t)c->x[9], (uint32_t"
+            ")c->x[11], (uint32_t)c->x[12]); }  /* ") +
+        hex(a) +
+        std::string(": ldp w11, w12, [x10] (placement: an object in range go"
+            "es into a list) */"));
+}
+static std::string _placement_unit(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3108130843), a, word(ctx, a));
+    return (std::string("{ extern void rt_placement_fade(uint64_t, uint32_t); rt"
+            "_placement_fade(c->x[0], (uint32_t)c->x[1]); c->x[27] ="
+            " LD32(c->x[0] + 0x250); }  /* ") +
+        hex(a) +
+        std::string(": ldr w27, [x0, #0x250] (placement: how fast a new obje"
+            "ct fades in) */"));
+}
+static std::string _placement_cells(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2485697515, std::string("rt_placement_cells"));
+}
 static std::string _traverse_scale_default(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 506335233), a, word(ctx, a));
@@ -1560,6 +1727,15 @@ static std::string _grass_range(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": ldr s4, [x1] (grass view context: its screen-size lim"
             "its) */"));
+}
+static std::string _grass_cut(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960520808), a, word(ctx, a));
+    return (std::string("{ extern void rt_grass_cut(uint64_t); rt_grass_cut(c->x"
+            "[19]); c->x[8] = LD8(c->x[19] + 0x18); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x19, #0x18] (a change to the grass: does it"
+            " write the grass itself) */"));
 }
 static std::string _grass_blade_slots(const PatchContext &ctx, uint64_t a)
 {
@@ -1716,6 +1892,16 @@ static std::string _tree_start(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": b (a tree in range at the start: its distant one hidd"
             "en) */"));
+}
+static std::string _tree_margin(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 506210721), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_tree_margin(uint32_t, uint32_t); c"
+            "->v[1] = rt_tree_margin((uint32_t)c->v[13], (uint32_t)c"
+            "->v[12]); }  /* ") +
+        hex(a) +
+        std::string(": fadd s1, s13, s12 (a near tree back to its distant on"
+            "e) */"));
 }
 static std::string _remove_arrows(const PatchContext &ctx, uint64_t a)
 {
@@ -1877,6 +2063,15 @@ static std::string _sprint_cost(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": ldr s0, [x8] (a sprint's stamina: Cheats) */"));
 }
+static std::string _bow_slow_cost(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175215360), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_bow_slow_cost(uint32_t); c->v[0] ="
+            " rt_bow_slow_cost(LD32(c->x[8] + 0x1f0)); }  /* ") +
+        hex(a) +
+        std::string(": ldr s0, [x8, #0x1f0] (the bow's slow motion: Stamina "
+            "drain) */"));
+}
 static std::string _horse_crash(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 3107992616), a, word(ctx, a));
@@ -1927,6 +2122,113 @@ static std::string _horse_play_rate(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": str s0, [x8, #0x154] (the ridden horse's rate while i"
             "t steers) */"));
+}
+static std::string _arrow_stack_full(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1375731735), a, word(ctx, a));
+    return (std::string("{ extern int rt_infinite_arrows(void); uint32_t full = "
+            "(uint32_t)c->x[0] ^ 1u; c->x[23] = (uint32_t)c->x[23] ="
+            "= 2 && rt_infinite_arrows() ? 0 : full; }  /* ") +
+        hex(a) +
+        std::string(": eor w23, w0, #1 (a full stack: arrows with Infinite a"
+            "rrows) */"));
+}
+static std::string _bullet_time_ok(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4229763048), a, word(ctx, a));
+    return (std::string("{ extern int rt_no_bullet_time(void); if (rt_no_bullet_"
+            "time()) { c->x[0] = 0; return; } c->sp -= 0x30; ST64(c-"
+            ">sp, (uint64_t)c->v[8]); }  /* ") +
+        hex(a) +
+        std::string(": str d8, [sp, #-0x30]! (may the bow slow time down: No"
+            " bullet time) */"));
+}
+static std::string _demo_skip_state(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3107983976), a, word(ctx, a));
+    return (std::string("{ extern uint32_t rt_demo_skip_state(uint32_t); uint32_"
+            "t was = (uint32_t)LD32(c->x[19] + 0x10), now = rt_demo_"
+            "skip_state(was); if (now != was) { ST32(c->x[19] + 0x10"
+            ", now); if (was != 4) { uint64_t ev = LD64(c->x[19] + 8"
+            "); ST64(ev + 0x340, LD64(ev + 0x340) | (1ull << 37)); }"
+            " } c->x[8] = now; }  /* ") +
+        hex(a) +
+        std::string(": ldr w8, [x19, #0x10] (the skip prompt: Skip cutscenes"
+            ") */"));
+}
+static std::string _rain_slip(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4294443039) == 905969664), a, word(ctx, a));
+    auto target = lift_target(ctx, a);
+    return (std::string("{ extern int rt_no_rain_slip(void); if (!(c->x[0] & 1) "
+            "|| rt_no_rain_slip()) goto L_") +
+        hex(target).substr(2) +
+        std::string("; }  /* ") +
+        hex(a) +
+        std::string(": tbz w0, #0, ") +
+        hex(target) +
+        std::string(" (a wet wall: No slipping in the rain) */"));
+}
+static std::string _horse_warp(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w & 4294443039) == 905969664), a, word(ctx, a));
+    auto target = lift_target(ctx, a);
+    return (std::string("{ extern int rt_horse_call_anywhere(void); if (!(c->x[0"
+            "] & 1) && !rt_horse_call_anywhere()) goto L_") +
+        hex(target).substr(2) +
+        std::string("; }  /* ") +
+        hex(a) +
+        std::string(": tbz w0, #0, ") +
+        hex(target) +
+        std::string(" (the horse's saddle: Call your horse from anywhere) */"));
+}
+static std::string _enemy_float_param(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 1384120360), a, word(ctx, a));
+    return (std::string("{ extern uint64_t rt_enemy_float_param(uint32_t, uint64"
+            "_t); c->x[0] = rt_enemy_float_param(LD32(c->x[20] + 8),"
+            " c->x[0]); c->x[8] = 1; }  /* ") +
+        hex(a) +
+        std::string(": mov w8, #1 (an AI number by name: Enemies chase farth"
+            "er) */"));
+}
+static std::string _enemy_lost_range(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175149826), a, word(ctx, a));
+    return (std::string("{ extern void rt_enemy_lost_range(Cpu *); c->v[2] = LD3"
+            "2(c->x[8] + 0xf0); rt_enemy_lost_range(c); }  /* ") +
+        hex(a) +
+        std::string(": ldr s2, [x8, #0xf0] (has an enemy lost Link: Enemies "
+            "chase farther) */"));
+}
+static std::string _cryonis_break(const PatchContext &ctx, uint64_t a)
+{
+    auto w = word(ctx, a);
+    validate(((w >> 26) == 37), a, word(ctx, a));
+    auto brk = (a + (sext((w & 67108863), 26) * 4));
+    w = word(ctx, (brk + 28));
+    validate(((w >> 26) == 37), a, word(ctx, a));
+    auto end = ((brk + 28) + (sext((w & 67108863), 26) * 4));
+    return (std::string("{ extern void rt_cryonis_break(Cpu *, uint64_t, uint64_"
+            "t); rt_cryonis_break(c, ") +
+        hex(brk) +
+        std::string("ull, ") +
+        hex(end) +
+        std::string("ull); }  /* ") +
+        hex(a) +
+        std::string(": bl ") +
+        hex(brk) +
+        std::string(" (the oldest Cryonis block breaks: Cryonis blocks) */"));
+}
+static std::string _armor_fire_set(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 960495624), a, word(ctx, a));
+    return (std::string("{ extern int rt_armor_resist(int); c->x[8] = LD8(c->x[0"
+            "]) | (rt_armor_resist(2) ? 0x10u : 0u); }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x0] (the armor sets' bonuses: Fireproof) */"));
 }
 static std::string _pouch_item_get(const PatchContext &ctx, uint64_t a)
 {
@@ -2261,6 +2563,18 @@ static std::string _camera_leave(const PatchContext &ctx, uint64_t a)
         std::string(": ldr x0, [x8] (Camera::leave: clear pending crouch sta"
             "te) */"));
 }
+static std::string _arabic_reader(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4181721097), a, word(ctx, a));
+    return std::string("{ extern int rt_arabic_reader(Cpu *); if (rt_arabic_rea"
+            "der(c)) return; c->x[9] = LD64(c->x[0]); }");
+}
+static std::string _arabic_layouter(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 4177572552), a, word(ctx, a));
+    return std::string("{ extern int language_arabic(void); ST64(c->x[22] + 0x1"
+            "60, language_arabic() ? 0 : c->x[8]); }");
+}
 static std::string _equip_set_open(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 3594453248), a, word(ctx, a));
@@ -2314,6 +2628,34 @@ static std::string _equip_set_answer(const PatchContext &ctx, uint64_t a)
         hex(dest).substr(2) +
         std::string("(c); rt_equip_set_answer(c, c->x[19]); }"));
 }
+static std::string _save_wait_late(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3103800936), a, word(ctx, a));
+    return (std::string("{ }  /* ") +
+        hex(a) +
+        std::string(": str w8, [x19, #0x3c] (stored before the work started)"
+            " */"));
+}
+static std::string _arabic_print(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2483028016, std::string("rt_arabic_print"));
+}
+static std::string _arabic_lines(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2483027982, std::string("rt_arabic_print"));
+}
+static std::string _arabic_glyph(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2483029073, std::string("rt_arabic_glyph"));
+}
+static std::string _arabic_begin(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2550118864, std::string("rt_arabic_begin"));
+}
+static std::string _arabic_end(const PatchContext &ctx, uint64_t a)
+{
+    return _replace_call(ctx, a, 2550118827, std::string("rt_arabic_end"));
+}
 static std::string _pane_chain(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 960585736), a, word(ctx, a));
@@ -2346,6 +2688,20 @@ static const SharedPatch shared_patches[] = {
 };
 static std::string apply(const PatchContext &ctx, const std::string &name, uint64_t a)
 {
+    if (name == "arabic_reader")
+        return _arabic_reader(ctx, a);
+    if (name == "arabic_layouter")
+        return _arabic_layouter(ctx, a);
+    if (name == "arabic_print")
+        return _arabic_print(ctx, a);
+    if (name == "arabic_lines")
+        return _arabic_lines(ctx, a);
+    if (name == "arabic_glyph")
+        return _arabic_glyph(ctx, a);
+    if (name == "arabic_begin")
+        return _arabic_begin(ctx, a);
+    if (name == "arabic_end")
+        return _arabic_end(ctx, a);
     if (name == "silent_link")
         return _silent_link(ctx, a);
     if (name == "enemy_hp_numbers")
@@ -2366,6 +2722,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _cook_great_success(ctx, a);
     if (name == "enemy_regen")
         return _enemy_regen(ctx, a);
+    if (name == "blss_step_ray")
+        return _blss(ctx, a);
     if (name == "ui_layout_draw")
         return _ui_layout_draw(ctx, a);
     if (name == "ui_layout_pane")
@@ -2510,12 +2868,20 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _title_event(ctx, a);
     if (name == "pause_button")
         return _pause_button(ctx, a);
+    if (name == "sensor_plus_get")
+        return _sensor_plus_get(ctx, a);
+    if (name == "sensor_compendium_get")
+        return _sensor_plus_get(ctx, a);
     if (name == "korok_radar_begin")
         return _korok_radar_begin(ctx, a);
     if (name == "korok_panel_focus")
         return _korok_panel_focus(ctx, a);
-    if (name == "korok_panel_select")
-        return _korok_panel_select(ctx, a);
+    if (name == "korok_picker_tick")
+        return _korok_picker_tick(ctx, a);
+    if (name == "korok_picker_open")
+        return _korok_picker_open(ctx, a);
+    if (name == "korok_guides")
+        return _korok_guides(ctx, a);
     if (name == "korok_radar_update")
         return _korok_radar_update(ctx, a);
     if (name == "korok_search_npc")
@@ -2574,6 +2940,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _weather_hud_refresh(ctx, a);
     if (name == "arrow_fall_gravity")
         return _arrow_gravity(ctx, a);
+    if (name == "arrow_falls")
+        return _arrow_falls(ctx, a);
     if (name == "glide_overspeed_dec_181c")
         return _glide_overspeed_dec(ctx, a);
     if (name == "glide_overspeed_dec_1824")
@@ -2606,12 +2974,20 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _stale_actor_flag(ctx, a);
     if (name == "stale_actor_ai_msg")
         return _stale_actor_ai_msg(ctx, a);
+    if (name == "stale_actor_aimed")
+        return _stale_actor_aimed(ctx, a);
+    if (name == "stale_actor_last")
+        return _stale_actor_last(ctx, a);
     if (name == "phys_solver_steps")
         return _solver_steps(ctx, a);
     if (name == "kf_angle")
         return _kf_angle(ctx, a);
     if (name == "demo_move_arrive")
         return _demo_move_arrive(ctx, a);
+    if (name == "as_trigger_wait")
+        return _as_trigger_wait(ctx, a);
+    if (name == "climb_grip_still")
+        return _climb_grip_still(ctx, a);
     if (name == "rail_point_radius")
         return _rail_point_radius(ctx, a);
     if (name == "phys_tick")
@@ -2624,6 +3000,10 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _phys_motion_tick(ctx, a);
     if (name == "snd_frame_floor")
         return _snd_frame_floor(ctx, a);
+    if (name == "snd_fade_frames")
+        return _snd_fade_frames(ctx, a);
+    if (name == "fx_shader_step")
+        return _fx_shader_step(ctx, a);
     if (name == "persp_matrix")
         return _persp_matrix(ctx, a);
     if (name == "persp_matrix_offset")
@@ -2686,10 +3066,18 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _placement_cap(ctx, a, 1386227720, 8, 20971520);
     if (name == "placement_pool_size")
         return _placement_pool_size(ctx, a);
+    if (name == "placement_list_add")
+        return _placement_list_add(ctx, a);
+    if (name == "placement_unit")
+        return _placement_unit(ctx, a);
+    if (name == "placement_cells")
+        return _placement_cells(ctx, a);
     if (name == "pouch_item_get_one")
         return _pouch_item_get_one(ctx, a);
     if (name == "grass_range")
         return _grass_range(ctx, a);
+    if (name == "grass_cut")
+        return _grass_cut(ctx, a);
     if (name == "grass_fade_blades")
         return _grass_fade(ctx, a, 27, 576);
     if (name == "grass_fade_quads")
@@ -2712,6 +3100,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _tree_ranges(ctx, a);
     if (name == "tree_start")
         return _tree_start(ctx, a);
+    if (name == "tree_margin")
+        return _tree_margin(ctx, a);
     if (name == "game_heap_size")
         return _game_heap_size(ctx, a);
     if (name == "game_root_heap_size")
@@ -2802,6 +3192,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _sprint_cost(ctx, a);
     if (name == "sprint_press_cost")
         return _sprint_cost(ctx, a);
+    if (name == "bow_slow_cost")
+        return _bow_slow_cost(ctx, a);
     if (name == "battle_info_field")
         return _battle_info(ctx, a, 0);
     if (name == "battle_info_b")
@@ -2826,8 +3218,56 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _horse_stick_scale(ctx, a);
     if (name == "horse_play_rate")
         return _horse_play_rate(ctx, a);
+    if (name == "arrow_stack_full")
+        return _arrow_stack_full(ctx, a);
+    if (name == "bullet_time_ok")
+        return _bullet_time_ok(ctx, a);
+    if (name == "demo_skip_state")
+        return _demo_skip_state(ctx, a);
+    if (name == "rain_slip")
+        return _rain_slip(ctx, a);
+    if (name == "horse_warp")
+        return _horse_warp(ctx, a);
+    if (name == "enemy_float_param")
+        return _enemy_float_param(ctx, a);
+    if (name == "enemy_lost_range")
+        return _enemy_lost_range(ctx, a);
+    if (name == "cryonis_break")
+        return _cryonis_break(ctx, a);
+    if (name == "link_speed_run")
+        return _link_speed(ctx, a, 0);
+    if (name == "link_speed_swim")
+        return _link_speed(ctx, a, 1);
+    if (name == "link_speed_climb")
+        return _link_speed(ctx, a, 2);
+    if (name == "armor_resist_heat")
+        return _armor_resist(ctx, a, 0);
+    if (name == "armor_resist_cold")
+        return _armor_resist(ctx, a, 1);
+    if (name == "armor_resist_fire")
+        return _armor_resist(ctx, a, 2);
+    if (name == "armor_resist_ice")
+        return _armor_resist(ctx, a, 3);
+    if (name == "armor_resist_shock")
+        return _armor_resist(ctx, a, 4);
+    if (name == "armor_resist_lightning")
+        return _armor_resist(ctx, a, 5);
+    if (name == "armor_fire_set")
+        return _armor_fire_set(ctx, a);
     if (name == "item_tick")
         return _item_tick(ctx, a);
+    if (name == "save_wait_end")
+        return _save_wait(ctx, a, 13, 2853372896, std::string("c->x[0] = c->x[19];"));
+    if (name == "save_wait_end_late")
+        return _save_wait_late(ctx, a);
+    if (name == "save_wait_auto")
+        return _save_wait(ctx, a, 11, 2853438432, std::string("c->x[0] = c->x[20];"));
+    if (name == "save_wait_auto_late")
+        return _save_wait_late(ctx, a);
+    if (name == "save_wait_manual")
+        return _save_wait(ctx, a, 2, 2037830248, std::string("c->x[8] = LD16(c->x[19] + 0x1b68);"));
+    if (name == "save_wait_manual_late")
+        return _save_wait_late(ctx, a);
     if (name == "place_count_read")
         return _place_count_read(ctx, a);
     if (name == "place_travel")
@@ -2875,6 +3315,13 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
     throw std::runtime_error("unknown patch: " + name);
 }
 static const char *const names[] = {
+    "arabic_reader",
+    "arabic_layouter",
+    "arabic_print",
+    "arabic_lines",
+    "arabic_glyph",
+    "arabic_begin",
+    "arabic_end",
     "silent_link",
     "enemy_hp_numbers",
     "hero_soul_wind",
@@ -2885,6 +3332,7 @@ static const char *const names[] = {
     "rune_no_cd_stasis",
     "cook_great_success",
     "enemy_regen",
+    "blss_step_ray",
     "ui_layout_draw",
     "ui_layout_pane",
     "replace_tick_call",
@@ -2957,9 +3405,13 @@ static const char *const names[] = {
     "title_update",
     "title_button",
     "pause_button",
+    "sensor_plus_get",
+    "sensor_compendium_get",
     "korok_radar_begin",
     "korok_panel_focus",
-    "korok_panel_select",
+    "korok_picker_tick",
+    "korok_picker_open",
+    "korok_guides",
     "korok_radar_update",
     "korok_search_npc",
     "korok_search_linked",
@@ -2989,6 +3441,7 @@ static const char *const names[] = {
     "weather_forecast_publish",
     "weather_hud_refresh",
     "arrow_fall_gravity",
+    "arrow_falls",
     "glide_overspeed_dec_181c",
     "glide_overspeed_dec_1824",
     "glide_overspeed_add_181c",
@@ -3005,15 +3458,21 @@ static const char *const names[] = {
     "stale_actor_flag3",
     "stale_actor_flag4",
     "stale_actor_ai_msg",
+    "stale_actor_aimed",
+    "stale_actor_last",
     "phys_solver_steps",
     "kf_angle",
     "demo_move_arrive",
+    "as_trigger_wait",
+    "climb_grip_still",
     "rail_point_radius",
     "phys_tick",
     "phys_tick_mt",
     "phys_motion_tick",
     "phys_motion_tick_c",
     "snd_frame_floor",
+    "snd_fade_frames",
+    "fx_shader_step",
     "persp_matrix",
     "persp_matrix_offset",
     "persp_unproject_y",
@@ -3045,8 +3504,12 @@ static const char *const names[] = {
     "placement_mass_units",
     "placement_mass_heap",
     "placement_pool_size",
+    "placement_list_add",
+    "placement_unit",
+    "placement_cells",
     "pouch_item_get_one",
     "grass_range",
+    "grass_cut",
     "grass_fade_blades",
     "grass_fade_quads",
     "grass_blade_slots",
@@ -3058,6 +3521,7 @@ static const char *const names[] = {
     "grass_blade_lateral_far",
     "tree_ranges",
     "tree_start",
+    "tree_margin",
     "game_heap_size",
     "game_root_heap_size",
     "game_fixed_heap_size",
@@ -3103,6 +3567,7 @@ static const char *const names[] = {
     "pouch_item_get",
     "sprint_cost",
     "sprint_press_cost",
+    "bow_slow_cost",
     "battle_info_field",
     "battle_info_b",
     "battle_info_c",
@@ -3115,7 +3580,31 @@ static const char *const names[] = {
     "horse_ride",
     "horse_stick_scale",
     "horse_play_rate",
+    "arrow_stack_full",
+    "bullet_time_ok",
+    "demo_skip_state",
+    "rain_slip",
+    "horse_warp",
+    "enemy_float_param",
+    "enemy_lost_range",
+    "cryonis_break",
+    "link_speed_run",
+    "link_speed_swim",
+    "link_speed_climb",
+    "armor_resist_heat",
+    "armor_resist_cold",
+    "armor_resist_fire",
+    "armor_resist_ice",
+    "armor_resist_shock",
+    "armor_resist_lightning",
+    "armor_fire_set",
     "item_tick",
+    "save_wait_end",
+    "save_wait_end_late",
+    "save_wait_auto",
+    "save_wait_auto_late",
+    "save_wait_manual",
+    "save_wait_manual_late",
     "place_count_read",
     "place_travel",
     "place_icon",

@@ -55,12 +55,27 @@ GENFLAGS := $(GENOPT) -fno-strict-aliasing -Wno-return-type -Wno-unused-label -f
 # c in a function, or it gives up after 100 and treats c as escaped (gen.py keeps functions with more than 9,000 uses
 # out of it). GENFNPROF=0: no SAVAGEWIND_FNPROF check at the entry of every function (runtime/cpu.h SW_FNPROF).
 GENFNPROF ?= 1
-GENFLAGS += -mllvm -capture-tracking-max-uses-to-explore=100000 $(if $(filter 0,$(GENFNPROF)),-DSW_FNPROF=0)
+# GENFPNATIVE=1 (the default; only x86-64 heeds it): the FP operations of the game code are the host's, without the checks that give
+# ARM's own bits for a NaN (runtime/simd.h RT_FPNATIVE). 0: every result exactly ARM's.
+GENFPNATIVE ?= 1
+# And CodeGenPrepare must look at every use of c + offset to fold it into the loads and stores, or a big function keeps
+# the addresses on the stack (its limit is 100 too; from TotK Recomp).
+GENFLAGS += -mllvm -capture-tracking-max-uses-to-explore=100000 -mllvm -cgp-max-address-users-to-scan=100000 $(if $(filter 0,$(GENFNPROF)),-DSW_FNPROF=0) \
+            $(if $(filter 1,$(GENFPNATIVE)),-DRT_FPNATIVE=1)
 # RECOMP_LOCALS=1 (the default since Alpha 5): the generator keeps each function's most used registers and its flags in
 # C locals (gen.py --locals, docs/RECOMP-LOCALS.md); RECOMP_LOCALS=0 builds the plain game code. It is part of
 # GAMELIB_ID, so a library built one way is never loaded for the other.
 RECOMP_LOCALS ?= 1
 GENLOCALS := $(if $(filter 1,$(RECOMP_LOCALS)),--locals)
+# GENVLOCALS: and up to this many FP/SIMD registers of each function (gen.py --v-locals; 8 was measured). 0, none, is the
+# default: they gain nothing measurable (docs/RECOMP-LOCALS.md). Not for AArch64, whose FP/SIMD code is
+# inline assembly on the Cpu.
+GENVLOCALS ?= 0
+GENLOCALS += $(if $(filter 1,$(RECOMP_LOCALS)),$(if $(filter-out 0,$(GENVLOCALS)),--v-locals $(GENVLOCALS)))
+# GENPLT=1 (the default): a call from one module into another (a PLT stub) goes straight to the game function its import
+# is bound to, not through rt_dispatch's address lookup (gen.py --plt-direct).
+GENPLT   ?= 1
+GENLOCALS += $(if $(filter 1,$(GENPLT)),--plt-direct)
 # GENREGABI=1: game functions pass X0-X2, SP and X19 in host registers and return X0 (gen.py --regabi, runtime/cpu.h
 # SW_REGABI), and a PLT stub whose import is bound to a game function calls it directly (--plt-direct; --plt-hle names
 # the runtime's HLE_FUNC replacements, build/hle_names.txt). The runtime calls game code that way either way
@@ -70,7 +85,7 @@ ifeq ($(GENREGABI),1)
 ifeq ($(PLATFORM),windows)
 $(error GENREGABI=1 needs the Cpu and five slots in registers, which Windows x64 does not pass (runtime/cpu.h GFN_PARAMS))
 endif
-GENLOCALS += --regabi --plt-direct --plt-hle ../build/hle_names.txt
+GENLOCALS += --regabi $(if $(filter 1,$(GENPLT)),,--plt-direct) --plt-hle ../build/hle_names.txt
 GENFLAGS += -DSW_REGABI=1
 endif
 # The start screen's zig cc reads -O1 as its own "fast" mode (clang -O2 with the loop and SLP vectorizers) and adds
@@ -165,11 +180,13 @@ GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 # --stack: every thread's default stack, reserved (committed as it grows): 256 MB, the guest threads' recursion runs on
 # it (runtime/kernel.c thread_start)
 LDFLAGS  := -fuse-ld=lld -Wl,--stack,268435456 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
-            -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lgdi32 -ladvapi32 -lshaderc_shared -lpdh -lws2_32 -lwinhttp -l:libz.a -lpthread \
+            -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lgdi32 -ladvapi32 -lshaderc_shared -lws2_32 -lwinhttp -l:libz.a -lpthread \
             $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> savagewind.log)
 BACKEND_SRC := $(filter-out runtime/nvn/vulkan/mihawk.cpp,$(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp))
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
+BACKEND_OBJ += $(B)/rt/platform/windows_pread.o
+TEST_OS  := runtime/platform/windows_pread.c  # (what the tests that read files need besides their own sources)
 WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
@@ -189,6 +206,10 @@ GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/simd_softfma.h runtime/gamelib.h
 GAMELIB_SRCS += tools/layout.py tools/game_sites.py
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(strip $(GENFLAGS))'; echo '$(GENFLAGS_ZIG)'; echo '$(GENFLAGS_NOPROMO)'; echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+# GEN_ID: what the generated C in $(GEN) comes from (the generator and its options, not the compiler's flags).
+# `make gen` writes it to $(GEN)/gen-id.txt and the library's link compares it: code generated by an older generator
+# is not linked under this one's GAMELIB_ID. Not part of GAMELIB_ID.
+GEN_ID := $(shell (cat $(filter %.py %.txt,$(GAMELIB_SRCS)); echo 'gen $(GENLOCALS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The compatible target (#9): x86-64 CPUs without AVX2 / FMA / BMI2 get the game code built with GENARCH_COMPAT in
 # place of GENARCH (no -mfma: simd.h's fma is runtime/simd_softfma.h, slower). The start screen builds the one the CPU
 # runs (runtime/gamelib.h gamelib_compat); its id differs, so neither library is ever loaded in place of the other.
@@ -213,9 +234,9 @@ TRANSLATOR_SRCS := runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h 
 SPIRV_SRCS := runtime/nvn/vulkan/spirv.c
 TRANSLATOR_ID := $(shell cat $(TRANSLATOR_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 SPIRV_ID := $(shell cat $(SPIRV_SRCS) | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
-# spirv.c changed in how its cache is stored, not in what it makes: the id of before, so that the caches and the list of
+# spirv.c changed in how its cache is stored and read, not in what it makes: the id of before, so that the caches and the list of
 # the pipelines a player has seen stay good (the next change of that file has an id of its own)
-ifeq ($(SPIRV_ID),66b660b010ff1109)
+ifeq ($(SPIRV_ID),098173bc57d5eeda)
 SPIRV_ID := 689d452ed68adf16
 endif
 # The same for translate.c and shader.h: where the two bindings of the game's memory meet is a variable now (#1748). Where
@@ -229,6 +250,17 @@ endif
 # translation is the same text as before (all 13973 of the game's shaders compared).
 ifeq ($(TRANSLATOR_ID),8391d9bf65479a36)
 TRANSLATOR_ID := 16eae4533ae9ef34
+endif
+# The same again: the held torch in Light colours changes the local light pass's text only, which has a key of its own
+# (shaders.c xlate_id_as, lc6): every other translation is the same text as in 0.7.3.
+ifeq ($(TRANSLATOR_ID),b564631043e54b9f)
+TRANSLATOR_ID := 648f2ceb8e041a65
+endif
+# The same again: the soft lamp shadows' turned sample (#1951) changes one pass's text only when the test variable
+# SAVAGEWIND_RT_LL_SIZE isn't 0, and has a key of its own there (shaders.c xlate_id_as, rtll4). The second id: together
+# with the held torch in Light colours (#1950).
+ifneq ($(filter 9d81ef8b2043c863 34566ade15c57e81,$(TRANSLATOR_ID)),)
+TRANSLATOR_ID := 648f2ceb8e041a65
 endif
 SHADER_IDS := $(B)/inc/shader_ids.h
 # (compared with cat and test, not cmp: MSYS2 has no diffutils unless installed, and a rewrite at every make would
@@ -257,7 +289,9 @@ endif
 NIGHTLY_FLAGS := $(if $(NIGHTLY),-DSW_NIGHTLY='"$(NIGHTLY)"')
 $(shell mkdir -p $(B) && [ -f $(B)/nightly_id ] && [ "$$(cat $(B)/nightly_id)" = '$(NIGHTLY)' ] || echo '$(NIGHTLY)' > $(B)/nightly_id)
 
-RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
+RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)) $(B)/rt/arabic.o
+$(B)/rt/arabic.o: runtime/arabic_tables.inc
+$(B)/rt/arabic.o: CXXFLAGS += -DSW_RUNTIME -fno-strict-aliasing
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -DSW_RUNTIME -Iruntime -Iruntime/nvn -isystem third_party -isystem third_party/stb $(DEPINC) $(OSFLAGS)
 ROMFS_PACKAGE ?= 0
 ifeq ($(ROMFS_PACKAGE),1)
@@ -393,12 +427,16 @@ $(B)/inc/smaa_hlsl.inc: third_party/smaa/SMAA.hlsl
 	LC_ALL=C tr -d '\r' < $< | LC_ALL=C tr '\200-\377' '?' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' > $@
 $(B)/rt/nvn/smaa_data.o: $(B)/inc/smaa_hlsl.inc
 
-# The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
+# The game files' sizes and CRC-32s, and the names in their packs (tools/game_file_hashes.py: hashes only), as C bytes
+# for runtime/game_file_check.c
 # (macOS's od pads the last line with spaces and ends with an empty one)
 $(B)/inc/game_files_%.inc: runtime/data/game_files_%.bin
 	@mkdir -p $(dir $@)
 	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/ *$$//' -e '/^$$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
-$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc
+$(B)/inc/game_names_%.inc: runtime/data/game_names_%.bin
+	@mkdir -p $(dir $@)
+	od -An -v -tx1 $< | sed -e 's/^ *//' -e 's/ *$$//' -e '/^$$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$$/,/' > $@
+$(B)/rt/game_file_check.o: $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 $(B)/rt/game_file_check.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
 
@@ -410,17 +448,36 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) $(RUNTIME_OPTFLAGS) -fobjc-arc -c $< -o $@
 
+# before a link, no function of runtime/ declares another in its body (tools/pgo/README.md; the pull request tests ask the
+# same, but a commit is made long before them). Under a second; left out for a release, and where there is no Python.
+DECLS_OK := $(B)/local_decls.ok
+$(DECLS_OK): $(RT_OBJ) $(BACKEND_OBJ) tools/check_local_decls.py tools/pgo/local_decls_known.txt
+	@for p in $(PY) python3 python; do "$$p" -c "" >/dev/null 2>&1 || continue; \
+	    "$$p" tools/check_local_decls.py && touch $@; exit; done; echo "tools/check_local_decls.py not run: no Python"
+
+# the functions that run for every draw still fit the profile of PGO=use, by name (before a change to one is merged). Not
+# part of a build: such a change can be right, and only a training gives its profile back.
+check-hot-profile:
+	@for p in $(PY) python3 python; do "$$p" -c "" >/dev/null 2>&1 || continue; \
+	    "$$p" tools/check_hot_profile.py --profile $(PGO_PROFILE) -- $(CC) $(RTFLAGS); exit; done; echo "no Python"; exit 1
+.PHONY: check-hot-profile
+
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(PACKAGE_LIB)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(PACKAGE_LIB) $(if $(RELEASE),,| $(DECLS_OK))
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(PACKAGE_DEPS) $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
 
 # its id file (<library>.id) says what it was built from without loading it (runtime/gamelib.c)
+# (Windows: the objects in a file, their 1,200 names are too long for its command line; macOS's make 3.81 has no $(file))
 $(GAMELIB): $(GEN_OBJ) | $(EXE)
-	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $^
+	@if [ -f $(GEN)/gen-id.txt ]; then \
+	    [ "$$(cat $(GEN)/gen-id.txt)" = "$(GEN_ID)" ] || { echo "the generated code in $(GEN) is from an older generator: run make gen"; exit 1; }; \
+	else echo "warning: $(GEN)/gen-id.txt is missing (generated before this check): the generated code may be from an older generator"; fi
+	$(if $(filter windows,$(PLATFORM)),$(file >$@.rsp,$^))$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $(if $(filter windows,$(PLATFORM)),@$@.rsp,$^)
+	rm -f $@.rsp
 	mv -f $@.tmp $@
 	echo $(GAMELIB_ID) > $@.id
 
@@ -448,8 +505,14 @@ PY := $(firstword $(wildcard tools/venv/bin/python) $(wildcard tools/venv/Script
 gen:  # every module of the exefs, at the addresses tools/layout.py gives them
 	mkdir -p build && grep -rhoE 'HLE_FUNC\("[^"]+"' runtime | sed 's/^HLE_FUNC("//; s/"$$//' | sort -u > build/hle_names.txt
 	cd tools && ../$(PY) gen.py all ../extracted/exefs ../$(GEN) --hle ../runtime/hle/hle_symbols.txt $(GENSIMD) $(GENLOCALS) $(GENARGS)
+	echo $(GEN_ID) > $(GEN)/gen-id.txt
 
 gen-objs: $(GEN_OBJ)
+
+.PHONY: $(B)/gamelib-id.txt
+$(B)/gamelib-id.txt:
+	@mkdir -p $(dir $@)
+	echo $(GAMELIB_ID) > $@
 
 
 # Runtime objects only (no generated code, no link): quick compile check
@@ -523,7 +586,7 @@ dist:
 	@! find tools -maxdepth 1 -name '*.py' -newer build/helper/swgen/swgen.exe | grep -q . || \
 	    { echo "make gen-helper first: tools/*.py changed since build/helper/swgen was frozen"; exit 1; }
 	@[ -x build/zig/zig.exe ] || { echo "tools/fetch_zig.sh first (the compiler)"; exit 1; }
-	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/build/deps-win RELEASE=1 PGO=$(DIST_PGO) LTO=$(DIST_LTO) $(WIN_B)/savagewind.exe $(WIN_B)/savagewind-config.exe $(WIN_B)/sw-update.exe
+	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/build/deps-win RELEASE=1 PGO=$(DIST_PGO) LTO=$(DIST_LTO) $(WIN_B)/savagewind.exe $(WIN_B)/savagewind-config.exe $(WIN_B)/sw-update.exe $(WIN_B)/gamelib-id.txt
 	! nm $(WIN_B)/savagewind.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
 	cp $(WIN_B)/savagewind.exe $(WIN_B)/savagewind.dll.a "$(DIST)/"
@@ -535,6 +598,7 @@ dist:
 	cp -R build/zig-slim "$(DIST)/zig"
 	cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/simd_softfma.h runtime/gamelib.h tools/gamelib_entry.c \
 	    runtime/hle/hle_symbols.txt "$(DIST)/gamelib-src/"
+	cp $(WIN_B)/gamelib-id.txt "$(DIST)/gamelib-src/id.txt"  # (the program checks it before a setup: gamelib_tools_match)
 	cp docs/icon/icon_1024.png "$(DIST)/icon.png"
 	cp runtime/nvn/vulkan/vk_pipelines.seed "$(DIST)/"  # (the pipeline seed the precompilation reads: hashes and render state, nothing of the game)
 	cp third_party/fonts/FiraSans/FiraSans-SemiBold.ttf third_party/fonts/FiraSans/FiraSans-Medium.ttf "$(DIST)/"  # (menus, OFL)
@@ -545,7 +609,7 @@ dist:
 	cp third_party/fonts/NotoSansHebrew/OFL.txt "$(DIST)/NotoSansHebrew-OFL.txt"
 	cp third_party/fonts/FontAwesome/fa-solid-900.ttf "$(DIST)/"  # (the menus' icons, as SWMM+'s: OFL)
 	cp third_party/fonts/FontAwesome/LICENSE.txt "$(DIST)/FontAwesome-LICENSE.txt"
-	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files: the decoder, BSD)
+	cp third_party/zstd/LICENSE.txt "$(DIST)/Zstandard-LICENSE.txt"  # (NUP files, BSD)
 	cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$(DIST)/"  # (the name in the menus' header: runtime/ui/ui_theme.h)
 	cp third_party/FidelityFX/LICENSE.txt "$(DIST)/FidelityFX-LICENSE.txt"  # (AMD FidelityFX SDK, MIT: README "License")
 	if [ -f build/fsr-dlls/amd_fidelityfx_loader_vk.dll ]; then cp build/fsr-dlls/amd_fidelityfx_*_vk.dll \
@@ -556,6 +620,7 @@ dist:
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/savagewind.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
+	tools/check_ffmpeg.sh tools/build_deps_windows.sh "$$(ls "$(DIST)"/avcodec-*.dll)"  # (not one from before a format was added)
 	! ls "$(DIST)" | grep -i splash | grep -vx default_splash.jpg  # (no start screen picture of the player's: only Savage Wind's own default)
 	python3 tools/make_update_manifest.py "$(DIST)" "$(VERSION)"  # (what SW Update checks and replaces: this list, nothing else)
 	cd build/dist && if command -v zip >/dev/null; then zip -qr "SavageWind-$(VERSION)-windows.zip" "Savage Wind"; \
@@ -604,8 +669,8 @@ appimages:
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c
 
-build/test_romfs: tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.c runtime/game_file_check.h $(B)/inc/game_files_1.9.0.inc
-	clang -O1 -Iruntime -I$(B)/inc -o $@ tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/game_file_check.c -lpthread -lz
+build/test_romfs: tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/romfs_build.h runtime/romfs_image.h runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
+	clang -O1 -Iruntime -I$(B)/inc -o $@ tools/test_romfs.c runtime/romfs_build.c runtime/romfs_image.c runtime/game_file_check.c runtime/gamefs.c -lpthread -lz
 
 $(B)/test_ps5_video_defaults: tools/test_ps5_video_defaults.c runtime/ps5/video_defaults.h runtime/settings.h
 	@mkdir -p $(B)
@@ -643,6 +708,16 @@ test-blood-moon: $(B)/test_blood_moon
 
 .PHONY: test-blood-moon
 
+# The teleport's search for Link's position: never a write to a place that stopped holding it
+$(B)/test_teleport_search: tests/test_teleport_search.c runtime/control_tp.c runtime/control_mem.h runtime/control_cells.h
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall -Wno-unused-function $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tests/test_teleport_search.c -lm
+
+test-teleport-search: $(B)/test_teleport_search
+	$(B)/test_teleport_search
+
+.PHONY: test-teleport-search
+
 # A model texture that found no room in the texture pool, loaded on the second try (#1762)
 $(B)/test_texture_retry: tools/test_texture_retry.c runtime/texture_retry.c
 	@mkdir -p $(B)
@@ -665,6 +740,16 @@ test-actions: $(B)/test_actions
 
 .PHONY: test-actions
 
+# Continue after Game Over (runtime/game_over.c): when it presses and when it leaves the menu to the player
+$(B)/test_game_over: tools/test_game_over.c runtime/game_over.c runtime/game_over.h
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_game_over.c runtime/game_over.c
+
+test-game-over: $(B)/test_game_over
+	$(B)/test_game_over
+
+.PHONY: test-game-over
+
 # the Accessibility assists' arithmetic (runtime/assists.c): wear, damage, stamina drain
 $(B)/test_assists: tools/test_assists.c runtime/assists.c runtime/settings.h
 	@mkdir -p $(B)
@@ -680,15 +765,16 @@ $(B)/test_game_opts: tools/test_game_opts.c runtime/game_flags.c $(RT_HDRS)
 	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
 
 test-game-opts: $(B)/test_game_opts
+	@mkdir -p $(B)/test-game-opts/save_0
 	$(B)/test_game_opts
 
 .PHONY: test-game-opts
 
-$(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/settings.h
+$(B)/test_pc_controls: tests/test_pc_controls.c runtime/hle/input.c runtime/hle/bindings.c runtime/map_strip.c runtime/map_strip.h runtime/settings.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
 
-$(B)/test_pc_settings: tests/test_pc_settings.c runtime/settings.c runtime/settings.h runtime/hle/bindings.c
+$(B)/test_pc_settings: tests/test_pc_settings.c runtime/settings.c runtime/settings.h runtime/hle/bindings.c runtime/light_colour.c
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lSDL3 -lm
 
@@ -702,6 +788,16 @@ test-game-place: $(B)/test_game_place
 	$(B)/test_game_place "$(ROMFS)"
 
 .PHONY: test-game-place
+
+# Runtime actor parameter patches, on files made up by the test
+$(B)/test_actor_patch: tests/test_actor_patch.c runtime/services/actor_patch.c runtime/services/archive.c $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ $(filter %.c,$^) -lz
+
+test-actor-patch: $(B)/test_actor_patch
+	$(B)/test_actor_patch
+
+.PHONY: test-actor-patch
 
 # Cheats > Collectible hints on the map: the table built from the player's own game files, the same as
 # tools/gen_collectibles.py builds it. The player supplies RomFS locally; nothing of it is distributed.
@@ -721,7 +817,11 @@ $(B)/test_discord_rpc: tests/test_discord_rpc.c runtime/discord_rpc.c runtime/di
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -Iruntime -o $@ $<
 
-$(B)/test_options_pointer: tests/test_options_pointer.c runtime/pc_cursor.c runtime/pc_cursor.h runtime/pc_cursor_math.h runtime/nvn/hud_scale.h
+$(B)/test_wrapper_cmd: tests/test_wrapper_cmd.c runtime/wrapper_cmd.c runtime/wrapper_cmd.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -Iruntime -o $@ tests/test_wrapper_cmd.c runtime/wrapper_cmd.c
+
+$(B)/test_options_pointer: tests/test_options_pointer.c runtime/pc_cursor.c runtime/services/formats.c runtime/map_strip.c runtime/map_strip.h runtime/pc_cursor.h runtime/pc_cursor_math.h runtime/nvn/hud_scale.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
 
@@ -729,12 +829,28 @@ test-pc-controls: $(B)/test_pc_controls $(B)/test_pc_settings $(B)/test_options_
 	$(B)/test_pc_controls
 	$(B)/test_options_pointer
 	@set -e; tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
-	 printf 'settings_version = 3\npc_cursor = 1\n' > "$$tmp"; \
+	 printf 'settings_version = 3\npc_cursor = 1\nframe_rate = 40\n' > "$$tmp"; \
 	 $(B)/test_pc_settings "$$tmp" 1 1 0 0; \
 	 $(B)/test_pc_settings "$$tmp" 0 0 1 1; \
-	 SAVAGEWIND_PC_CURSOR=0 $(B)/test_pc_settings "$$tmp" 0 1 2 2
+	 SAVAGEWIND_PC_CURSOR=0 $(B)/test_pc_settings "$$tmp" 0 1 2 2; \
+	 printf 'settings_version = 9\ndisable_keyboard = 0\n' > "$$tmp"; \
+	 $(B)/test_pc_settings "$$tmp" legacy 0 0 0; \
+	 printf 'settings_version = 9\ndisable_keyboard = 1\n' > "$$tmp"; \
+	 $(B)/test_pc_settings "$$tmp" legacy 3 0 0; \
+	 $(B)/test_pc_settings "$$tmp" legacy 3 0 0
 
 .PHONY: test-pc-controls
+
+# The places and the letters of the HUD's four buttons, by the controller, the bindings and HUD button layout
+$(B)/test_hud_button_layout: tests/test_hud_button_layout.c runtime/nvn/glyphs.c runtime/nvn/glyphs.h runtime/services/fs.c \
+                             runtime/services/archive.c runtime/hle/bindings.c runtime/settings.c runtime/mods.c runtime/settings.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -ffunction-sections -fdata-sections -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -I$(B)/inc -isystem third_party -o $@ $< -fuse-ld=lld -Wl,--gc-sections $(if $(filter windows,$(PLATFORM)),-Wl$(comma)--exclude-all-symbols) -lSDL3 -lm
+
+test-hud-button-layout: $(B)/test_hud_button_layout
+	$(B)/test_hud_button_layout
+
+.PHONY: test-hud-button-layout
 
 $(B)/test_output_scale: tests/test_output_scale.c runtime/nvn/output_scale.c $(RT_HDRS)
 	@mkdir -p $(B)
@@ -744,6 +860,16 @@ test-output-scale: $(B)/test_output_scale
 	$(B)/test_output_scale
 
 .PHONY: test-output-scale
+
+# The Dynamic mode's decisions from made-up frame times: a real gain, a slow stretch, a processor limit, noise
+$(B)/test_dynamic_res: tests/test_dynamic_res.c runtime/nvn/dynamic_res.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $< -lm
+
+test-dynamic-res: $(B)/test_dynamic_res
+	$(B)/test_dynamic_res
+
+.PHONY: test-dynamic-res
 
 $(B)/test_benchmark: tests/test_benchmark.c runtime/benchmark.c runtime/benchmark.h
 	@mkdir -p $(B)
@@ -762,6 +888,26 @@ test-window-size: $(B)/test_window_size
 	$(B)/test_window_size
 
 .PHONY: test-window-size
+
+# (Back + Start opens the menu once per hold, runtime/ui/menu_chord.h)
+$(B)/test_menu_chord: tests/test_menu_chord.c runtime/ui/menu_chord.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) -o $@ tests/test_menu_chord.c
+
+test-menu-chord: $(B)/test_menu_chord
+	$(B)/test_menu_chord
+
+.PHONY: test-menu-chord
+
+# (Show Equipment Durability and its button, runtime/durability_view.h)
+$(B)/test_durability_view: tests/test_durability_view.c runtime/durability_view.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) -o $@ tests/test_durability_view.c
+
+test-durability-view: $(B)/test_durability_view
+	$(B)/test_durability_view
+
+.PHONY: test-durability-view
 
 $(B)/test_sheikah_cursor: tests/test_sheikah_cursor.c runtime/sheikah_cursor.c runtime/sheikah_cursor.h $(RT_HDRS)
 	@mkdir -p $(B)
@@ -848,21 +994,52 @@ test-framepace-fg: $(B)/test_framepace_fg
 	$(B)/test_framepace_fg
 
 .PHONY: test-framepace-fg
+
+$(B)/test_dualsense_speaker: tools/test_dualsense_speaker.c runtime/hle/dualsense_speaker.c runtime/dualsense_speaker.h runtime/vibration.h runtime/settings.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -DSDL_STATIC_LIB $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_dualsense_speaker.c -lpthread -lm
+
+test-dualsense-speaker: $(B)/test_dualsense_speaker
+	$(B)/test_dualsense_speaker
+
+.PHONY: test-dualsense-speaker
+
 $(B)/test_prof: tools/test_prof.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
-	$(CC) -O2 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_prof.c runtime/prof.c runtime/prof_sampler.c -lpthread
+	$(CC) -O2 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) $(if $(filter windows,$(PLATFORM)),-fms-extensions) -Iruntime -o $@ tools/test_prof.c runtime/prof.c runtime/prof_sampler.c -lpthread
 
 # (POSIX only: mkdtemp, nanosleep)
 $(B)/test_prof_lifecycle: tools/test_prof_lifecycle.c runtime/prof.c runtime/prof_sampler.c runtime/prof.h runtime/rt.h
 	@mkdir -p $(B)
 	$(CC) -O2 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_prof_lifecycle.c runtime/prof.c runtime/prof_sampler.c -lpthread
 
+ifeq ($(PLATFORM),windows)
+test-prof: $(B)/test_prof
+	$(B)/test_prof
+	python3 -m unittest tools.test_swprof
+else
 test-prof: $(B)/test_prof $(B)/test_prof_lifecycle
 	$(B)/test_prof
 	python3 -m unittest tools.test_swprof
 	SWPROF_TEST_BIN=$(B)/test_prof_lifecycle python3 -m unittest tools.test_prof_lifecycle
+endif
 
 .PHONY: test-prof
+
+test-fault-detector:
+	python3 -m unittest tools.test_fault_detector
+
+.PHONY: test-fault-detector
+
+# The mouse camera's motion handed out evenly over the frames (runtime/mouse_pace.h)
+$(B)/test_mouse_pace: tools/test_mouse_pace.c runtime/mouse_pace.h
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_mouse_pace.c -lm
+
+test-mouse-pace: $(B)/test_mouse_pace
+	$(B)/test_mouse_pace
+
+.PHONY: test-mouse-pace
 
 # The input test includes input.c; discard its unused HLE functions and their runtime dependencies.
 $(B)/test_input_focus: tools/test_input_focus.c tools/test_pointer_disabled.h runtime/hle/input.c $(RT_HDRS)
@@ -885,7 +1062,7 @@ $(B)/test_gyro_bindings: tools/test_gyro_bindings.c tools/test_pointer_disabled.
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_gyro_bindings.c \
 	    runtime/hle/bindings.c $(TEST_LD) -lSDL3 -lm
 
-$(B)/test_gyro_settings: tools/test_gyro_settings.c runtime/settings.c runtime/hle/bindings.c $(RT_HDRS)
+$(B)/test_gyro_settings: tools/test_gyro_settings.c runtime/settings.c runtime/hle/bindings.c runtime/light_colour.c $(RT_HDRS)
 	@mkdir -p $(B)
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_gyro_settings.c \
 	    $(TEST_LD) -lSDL3 -lm
@@ -895,10 +1072,10 @@ $(B)/test_motion_keyboard: tools/test_motion_keyboard.c runtime/hle/motion.c run
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_motion_keyboard.c \
 	    runtime/dsu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
-$(B)/test_motion_sensors: tools/test_motion_sensors.c runtime/hle/motion.c runtime/dsu.c $(RT_HDRS)
+$(B)/test_motion_sensors: tools/test_motion_sensors.c runtime/hle/motion.c runtime/dsu.c runtime/deck_imu.c $(RT_HDRS)
 	@mkdir -p $(B)
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_motion_sensors.c \
-	    runtime/dsu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
+	    runtime/dsu.c runtime/deck_imu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
 $(B)/test_gyro_activation: tools/test_gyro_activation.c runtime/pc_gyro_scene.c $(RT_HDRS)
 	@mkdir -p $(B)
@@ -937,9 +1114,9 @@ test-swkbd: $(B)/test_swkbd
 
 # The Wii U / Cemu save importer against tools/botw_save_convert.py: both convert synthetic saves and every output file
 # is compared (no game files needed). With your own: python3 tools/test_save_convert.py --src <profile> --bootup <pack>
-$(B)/test_save_convert: tools/test_save_convert.c runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h
+$(B)/test_save_convert: tools/test_save_convert.c runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h runtime/gamefs.c runtime/gamefs.h
 	@mkdir -p $(B)
-	$(CC) -O1 -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c
+	$(CC) -O1 -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c runtime/gamefs.c $(TEST_OS) -lpthread
 
 test-save-convert: $(B)/test_save_convert
 	python3 tools/test_save_convert.py --exe $(B)/test_save_convert
@@ -948,9 +1125,9 @@ test-save-convert: $(B)/test_save_convert
 
 # Save profiles (runtime/services/save_profiles.c): names, create / copy / rename / delete, the active profile and the
 # legacy `save` folder, on tiny fake folders in a temporary directory (no game files, no real saves)
-$(B)/test_save_profiles: tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_profiles.h runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h
+$(B)/test_save_profiles: tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_profiles.h runtime/services/save_convert.c runtime/services/save_convert.h runtime/services/archive.c runtime/services/archive.h runtime/update_crypto.c runtime/update_crypto.h runtime/services/formats.c runtime/services/msbt.h runtime/gamefs.c runtime/gamefs.h
 	@mkdir -p $(B)
-	$(CC) -O1 -Wall -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c
+	$(CC) -O1 -Wall -std=gnu11 -D_FILE_OFFSET_BITS=64 -Iruntime -o $@ tools/test_save_profiles.c runtime/services/save_profiles.c runtime/services/save_convert.c runtime/services/archive.c runtime/update_crypto.c runtime/services/formats.c runtime/gamefs.c $(TEST_OS) -lpthread
 
 test-save-profiles: $(B)/test_save_profiles
 	$(B)/test_save_profiles
@@ -965,6 +1142,20 @@ test-mods: $(B)/test_mods
 	$(B)/test_mods
 
 .PHONY: test-mods
+
+$(B)/test_arabic: tests/test_arabic.cpp runtime/arabic.cpp runtime/arabic.h runtime/arabic_tables.inc $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CXX) -O2 -std=c++17 -DSW_RUNTIME -fno-strict-aliasing -Iruntime -o $@ $<
+
+$(B)/test_arabic_language: tests/test_arabic_language.c runtime/language.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-arabic: $(B)/test_arabic $(B)/test_arabic_language
+	$(B)/test_arabic
+	$(B)/test_arabic_language
+
+.PHONY: test-arabic
 
 # Pinyin for the search fields (runtime/pinyin.c): the readings of a few ordinary Chinese names, and what a search
 # typed on a controller's ASCII on-screen keyboard finds with them
@@ -1001,28 +1192,53 @@ $(B)/test_file_size_cache: tools/test_file_size_cache.cpp runtime/ui/file_size_c
 test-file-size-cache: $(B)/test_file_size_cache
 	$(B)/test_file_size_cache
 
-$(B)/test_dlc_check: tools/test_dlc_check.c runtime/dlc_check.c runtime/dlc_check.h runtime/romfs_build.c runtime/romfs_build.h
+$(B)/test_dlc_check: tools/test_dlc_check.c runtime/dlc_check.c runtime/dlc_check.h runtime/romfs_build.c runtime/romfs_build.h runtime/gamefs.c runtime/gamefs.h
 	@mkdir -p $(B)
-	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_dlc_check.c runtime/dlc_check.c runtime/romfs_build.c
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_dlc_check.c runtime/dlc_check.c runtime/romfs_build.c runtime/gamefs.c $(TEST_OS) -lpthread
 
 test-dlc-check: $(B)/test_dlc_check
 	$(B)/test_dlc_check
 
 # runtime/game_file_check.c: the built-in table of the game files' sizes and CRC-32s, and the check's verdicts
 .PHONY: test-game-file-check
-$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h $(B)/inc/game_files_1.9.0.inc
+$(B)/test_game_file_check: tools/test_game_file_check.c runtime/game_file_check.c runtime/game_file_check.h runtime/gamefs.c runtime/gamefs.h $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 	@mkdir -p $(dir $@)
-	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c -lz -lpthread
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -I$(B)/inc -o $@ tools/test_game_file_check.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) -lz -lpthread
 test-game-file-check: $(B)/test_game_file_check
 	cd $(B) && ./test_game_file_check
 
+# runtime/copy_update.c: the game files set up before, brought up to date in place (small made-up folders)
+.PHONY: test-copy-update
+$(B)/test_copy_update: tools/test_copy_update.c runtime/copy_update.c runtime/copy_update.h runtime/romfs_build.c runtime/romfs_build.h runtime/gamefs.c runtime/gamefs.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_copy_update.c runtime/copy_update.c runtime/romfs_build.c runtime/gamefs.c $(TEST_OS) -lpthread
+test-copy-update: $(B)/test_copy_update
+	$(B)/test_copy_update
+
+# runtime/gamefs.c: the game's files on the disk, or in a pack mounted over them (made by the test: no game files)
+.PHONY: test-gamefs
+$(B)/test_gamefs: tools/test_gamefs.c runtime/gamefs.c runtime/gamefs.h runtime/romfs_build.c runtime/romfs_build.h
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror $(OSFLAGS) -Iruntime -o $@ tools/test_gamefs.c runtime/gamefs.c $(TEST_OS) runtime/romfs_build.c -lpthread
+test-gamefs: $(B)/test_gamefs
+	cd $(B) && ./test_gamefs
+
 # runtime/nup.c: the NUP reader on containers made by the test, broken ones too (no game files)
 .PHONY: test-nup
-$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc
+$(B)/test_nup: tools/test_nup.c runtime/nup.c runtime/nup.h runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c runtime/update_crypto.c $(B)/inc/game_files_1.9.0.inc $(B)/inc/game_names_1.9.0.inc
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_decode.c runtime/game_file_check.c runtime/update_crypto.c -lz -lpthread
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -I$(B)/inc -isystem third_party -o $@ tools/test_nup.c runtime/zstd_lib.c runtime/game_file_check.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
 test-nup: $(B)/test_nup
 	cd $(B) && ./test_nup
+
+# runtime/nup_write.c, nup_convert.c: a folder to a NUP file and back, stopped, cut off and broken on the way, on a small game
+# made by the test (no game files)
+.PHONY: test-nup-convert
+$(B)/test_nup_convert: tools/test_nup_convert.c runtime/nup_convert.c runtime/nup_convert.h runtime/nup_write.c runtime/nup_write.h runtime/nup_mount.c runtime/nup.c runtime/nup.h runtime/game_files.h runtime/zstd_lib.c runtime/gamefs.c runtime/update_crypto.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -std=gnu11 -Wall $(OSFLAGS) $(NUP_TEST_FLAGS) -Iruntime -isystem third_party -o $@ tools/test_nup_convert.c runtime/nup.c runtime/nup_mount.c runtime/zstd_lib.c runtime/gamefs.c $(TEST_OS) runtime/update_crypto.c -lz -lpthread
+test-nup-convert: $(B)/test_nup_convert
+	cd $(B) && ./test_nup_convert
 
 # runtime/paths.c: the game files' folder in a place the player chose (made, marked, deleted from)
 .PHONY: test-game-dir
@@ -1157,6 +1373,36 @@ test-cache-gate: $(B)/test_cache_gate
 
 .PHONY: test-cache-gate
 
+# "Use less RAM" picked by Automatic: left out for a few starts after a lost device, never for good
+$(B)/test_heap_marker: tests/test_heap_marker.c runtime/nvn/vulkan/heap_marker.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-heap-marker: $(B)/test_heap_marker
+	$(B)/test_heap_marker
+
+.PHONY: test-heap-marker
+
+# Automatic quality: the level a PC starts with, and the one correction after it has been measured
+$(B)/test_auto_quality: tests/test_auto_quality.c runtime/auto_quality.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-auto-quality: $(B)/test_auto_quality
+	$(B)/test_auto_quality
+
+.PHONY: test-auto-quality
+
+# ... which settings a level changes, which stay the player's, and undo
+$(B)/test_auto_quality_plan: tests/test_auto_quality_plan.c runtime/auto_quality_plan.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-auto-quality-plan: $(B)/test_auto_quality_plan
+	$(B)/test_auto_quality_plan
+
+.PHONY: test-auto-quality-plan
+
 # Intel's legacy driver: passes without a depth target get a dummy one, and their pipelines its format (#1554)
 $(B)/test_dummy_depth: tests/test_dummy_depth.c runtime/nvn/vulkan/dummy_depth.h
 	@mkdir -p $(B)
@@ -1166,6 +1412,16 @@ test-dummy-depth: $(B)/test_dummy_depth
 	$(B)/test_dummy_depth
 
 .PHONY: test-dummy-depth
+
+# A precompiled shaders' file NVIDIA's driver can't read is made again, once (#1803)
+$(B)/test_pre_unread: tests/test_pre_unread.c runtime/nvn/vulkan/pre_unread.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-pre-unread: $(B)/test_pre_unread
+	$(B)/test_pre_unread
+
+.PHONY: test-pre-unread
 
 # Windows' graphics adapters matched to Vulkan's devices: a card no Vulkan driver offered is named in the log (#1806)
 $(B)/test_gpu_adapters: tests/test_gpu_adapters.c runtime/gpu_select.h
@@ -1186,6 +1442,21 @@ test-loop-shadow: $(B)/test_loop_shadow
 	$(B)/test_loop_shadow
 
 .PHONY: test-loop-shadow
+
+$(B)/test_thread_where: tests/test_thread_where.c runtime/sampler.c
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall -Wno-unused-function $(OSFLAGS) -Iruntime -o $@ tests/test_thread_where.c -lpthread $(if $(filter Windows_NT,$(OS)),-lpsapi)
+test-thread-where: $(B)/test_thread_where
+	$(B)/test_thread_where
+.PHONY: test-thread-where
+
+# When the frame rate limit goes back from NVIDIA Reflex's sleep to our own wait (runtime/nvn/vulkan/reflex_hold.h, #1961)
+$(B)/test_reflex_hold: tests/test_reflex_hold.c runtime/nvn/vulkan/reflex_hold.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -o $@ tests/test_reflex_hold.c
+test-reflex-hold: $(B)/test_reflex_hold
+	$(B)/test_reflex_hold
+.PHONY: test-reflex-hold
 
 # The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
 $(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
@@ -1219,6 +1490,16 @@ test-readback-wait: $(B)/test_readback_wait
 
 .PHONY: test-readback-wait
 
+# Texture rows by helper threads: the wait for them from two threads at once.
+$(B)/test_tex_async: tests/test_tex_async.c runtime/nvn/vulkan/tex_async.c runtime/nvn/vulkan/tex_async.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lpthread
+
+test-tex-async: $(B)/test_tex_async
+	$(B)/test_tex_async
+
+.PHONY: test-tex-async
+
 # Per-object motion vectors: a previous frame's draw whose fingerprint jumped is another object's (#1785).
 $(B)/test_mvec_match: tests/test_mvec_match.c runtime/nvn/vulkan/mvec_match.h
 	@mkdir -p $(B)
@@ -1238,6 +1519,16 @@ test-draw-distance: $(B)/test_draw_distance
 	$(B)/test_draw_distance
 
 .PHONY: test-draw-distance
+
+# The registers put back after a call of the game's functions from the runtime (runtime/rt.h cpu_put_back, #1947).
+$(B)/test_cpu_put_back: tests/test_cpu_put_back.c runtime/rt.h runtime/cpu.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lm
+
+test-cpu-put-back: $(B)/test_cpu_put_back
+	$(B)/test_cpu_put_back
+
+.PHONY: test-cpu-put-back
 
 # Linux / Gamescope HDR10 session policy, WSI env classification, and swapchain format preference.
 $(B)/test_hdr_session: tests/test_hdr_session.c runtime/nvn/vulkan/hdr_session.h
@@ -1294,9 +1585,29 @@ test-audio-mix: $(B)/test_audio_mix
 
 .PHONY: test-audio-mix
 
+# (the game's sound when its device refuses at first, runtime/audio_out.c: against stand-ins for SDL's audio)
+$(B)/test_audio_out: tests/test_audio_out.c runtime/audio_out.c runtime/audio_out.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< -lSDL3 -lpthread $(if $(filter windows,$(PLATFORM)),-lole32)
+
+test-audio-out: $(B)/test_audio_out
+	$(B)/test_audio_out
+
+.PHONY: test-audio-out
+
+# (the achievement sound when the device refuses at first: against stand-ins for SDL's audio and the game files)
+$(B)/test_ach_sound: tests/test_ach_sound.c runtime/achievements_sound.c runtime/achievements_synth.c runtime/achievements_bars.c
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $(filter-out runtime/achievements_sound.c,$^) -lSDL3 -lm
+
+test-ach-sound: $(B)/test_ach_sound
+	$(B)/test_ach_sound
+
+.PHONY: test-ach-sound
+
 $(B)/test_movie_stop: tests/test_movie_stop.c runtime/hle/movie.c runtime/mods.c runtime/mods.h runtime/hle.h runtime/kernel.h runtime/settings.h
 	@mkdir -p $(B)
-	$(CC) -O1 -Wall -Wno-unused-function $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< $(if $(DEPS),-L$(DEPS)/lib) -lavformat -lavcodec -lavutil -lswscale -lpthread -lm
+	$(CC) -O1 -Wall -Wno-unused-function $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< runtime/gamefs.c $(TEST_OS) $(if $(DEPS),-L$(DEPS)/lib) -lavformat -lavcodec -lavutil -lswscale -lpthread -lm
 
 test-movie-stop: $(B)/test_movie_stop
 	$(B)/test_movie_stop
@@ -1342,15 +1653,19 @@ test-launch-flags: $(B)/test_launch_flags
 
 .PHONY: test-launch-flags
 
-# Native quick-selector sorting: synthetic Linux guest memory, no game files.
-ifeq ($(PLATFORM),linux)
+# The quick menu's tests: synthetic game memory, no game files. Not on macOS (memory at the game's own addresses).
+# Windows: mmap from tools/win; its linker wants every symbol, also of functions --gc-sections drops, so two of them
+# leave the unused ones open (calling one would crash the test).
+QUICK_FLAGS := $(if $(filter windows,$(PLATFORM)),-Itools/win) $(OSFLAGS) $(DEPINC) -Iruntime
+QUICK_OPEN  := $(if $(filter windows,$(PLATFORM)),-fuse-ld=lld -Wl$(comma)--exclude-all-symbols -Wl$(comma)-Xlink=-force:unresolved)
+ifneq ($(PLATFORM),macos)
 $(B)/test_quick_inventory_sort: tools/test_quick_inventory_sort.c runtime/quick_inventory_sort.c $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+	$(CC) -std=gnu11 -O1 -g $(QUICK_FLAGS) -o $@ $<
 
 $(B)/test_gamelib_sites: tools/test_gamelib_sites.c runtime/gamelib.c $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g -ffunction-sections -fdata-sections $(OSFLAGS) -Iruntime -o $@ $< -Wl,--gc-sections -ldl
+	$(CC) -std=gnu11 -O1 -g -ffunction-sections -fdata-sections $(QUICK_FLAGS) -o $@ $< $(QUICK_OPEN) -Wl,--gc-sections $(if $(filter linux,$(PLATFORM)),-ldl)
 
 test-quick-inventory-sort: $(B)/test_quick_inventory_sort $(B)/test_gamelib_sites
 	$(B)/test_quick_inventory_sort
@@ -1373,18 +1688,18 @@ test-quick-inventory-font: $(B)/test_quick_hint_font
 .PHONY: test-quick-inventory-font
 endif
 
-ifeq ($(PLATFORM),linux)
+ifneq ($(PLATFORM),macos)
 $(B)/test_quick_drop_action: tools/test_quick_drop_action.c runtime/quick_drop_action.c $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+	$(CC) -std=gnu11 -O1 -g $(QUICK_FLAGS) -o $@ $<
 
 $(B)/test_quick_drop_input: tools/test_quick_drop_input.c runtime/quick_drop_action.c runtime/hle/input.c tools/test_freecam_disabled.h $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $< $(TEST_LD) -lm
+	$(CC) -std=gnu11 -O1 -g -ffunction-sections -fdata-sections $(QUICK_FLAGS) -o $@ $< $(QUICK_OPEN) $(TEST_LD) $(if $(filter windows,$(PLATFORM)),-lSDL3) -lm
 
 $(B)/test_quick_drop_menu: tools/test_quick_drop_menu.c runtime/quick_drop.c $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+	$(CC) -std=gnu11 -O1 -g $(QUICK_FLAGS) -o $@ $<
 
 test-quick-drop-native: $(B)/test_quick_drop_action $(B)/test_quick_drop_menu
 	$(B)/test_quick_drop_action
@@ -1403,10 +1718,19 @@ $(B)/test_ui_layout: tests/test_ui_layout.c runtime/ui_layout.c runtime/ui_layou
 test-ui-layout: $(B)/test_ui_layout
 	$(B)/test_ui_layout
 .PHONY: test-ui-layout
-ifeq ($(PLATFORM),linux)
+
+$(B)/test_travel_reset: tests/test_travel_reset.c runtime/event_flow.c runtime/event_flow.h $(RT_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+
+test-travel-reset: $(B)/test_travel_reset
+	$(B)/test_travel_reset
+.PHONY: test-travel-reset
+
+ifneq ($(PLATFORM),macos)
 $(B)/test_quick_replace: tools/test_quick_replace.c runtime/quick_replace.c runtime/quick_replace.h runtime/event_flow.h $(RT_HDRS)
 	@mkdir -p $(B)
-	$(CC) -std=gnu11 -O1 -g $(OSFLAGS) $(DEPINC) -Iruntime -o $@ $<
+	$(CC) -std=gnu11 -O1 -g $(QUICK_FLAGS) -o $@ $<
 
 test-quick-replace: $(B)/test_quick_replace
 	$(B)/test_quick_replace

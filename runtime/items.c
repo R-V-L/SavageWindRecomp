@@ -100,7 +100,6 @@ static int g_nstack;
 // asks again later, rather than leaving the list (Cheats > Add items, give) empty for the whole run
 static pthread_mutex_t g_list_mu = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool g_list_done;
-static int master_sword_life;
 
 static int str_cmp(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -191,9 +190,6 @@ static bool list_read(void) {
         if (!byml_at(&b, actors, i, &t, &a, NULL)) break;
         if (t != BYML_DICT) continue;
         const char *actor = byml_get_str(&b, a, "name"), *profile = byml_get_str(&b, a, "profile");
-        // The Master Sword is absent from the give list. Read its life without making it grantable.
-        if (actor && !strcmp(actor, "Weapon_Sword_070"))
-            master_sword_life = byml_get_int(&b, a, "generalLife", 0);
         if (!actor || !profile || !has_tag(&b, a, can_get)) continue;
         // Horse gear is tagged Important (left out of Cheats > Add items), so keep it in g_all only for items_by_actor.
         if (!strcmp(profile, "HorseReins") || !strcmp(profile, "HorseSaddle")) {
@@ -208,7 +204,6 @@ static bool list_read(void) {
                     extra[nextra++] = (GameItem){
                         .actor = copy(actor, strlen(actor)), .name = name, .cat = ITEMCAT_ARMOR, .value = 1,
                     };
-                    ui_register_glyphs(name);
                 }
             }
             continue;
@@ -267,7 +262,6 @@ static bool list_read(void) {
     for (int i = 0; i < g_nitems; i++)
         if (!w || g_items[w - 1].cat != g_items[i].cat || strcmp(g_items[w - 1].name, g_items[i].name)) g_items[w++] = g_items[i];
     g_nitems = w;
-    for (int i = 0; i < g_nitems; i++) ui_register_glyphs(g_items[i].name);
     LOG("[items] %d items can be added\n", g_nitems);
     free(d);
     return true;
@@ -287,12 +281,36 @@ int items_count(void) {
     }
     return g_nitems;
 }
+void items_names_drawn(void) {
+    static atomic_bool done;
+    int n = items_count();
+    if (!n || atomic_exchange(&done, true)) return;
+    for (int i = 0; i < n; i++) ui_register_glyphs(g_items[i].name);
+}
 const GameItem *items_at(int i) { return i >= 0 && i < items_count() ? &g_items[i] : NULL; }
 
-int items_base_durability(const char *actor) {
-    if (!strcmp(actor, "Weapon_Sword_070")) return items_count() ? master_sword_life : 0;
-    const GameItem *item = items_by_actor(actor);
-    return item ? item->durability : 0;
+// The looks to choose from for the head (0), body (1) or legs (2) (menu.mm Armor look), one per name: a
+// piece and its upgrades share the name and the look. The first actor, whatever the list's order.
+int items_armor_looks(int slot, const GameItem **out, int max) {
+    static const char *const parts[] = {"_Head", "_Upper", "_Lower"};
+    const char *part = parts[slot];
+    int n = 0;
+    for (int i = 0, all = items_count(); i < all; i++) {
+        const GameItem *it = &g_items[i];
+        const char *at = it->cat == ITEMCAT_ARMOR && !strncmp(it->actor, "Armor_", 6) ? strstr(it->actor, part) : NULL;
+        if (!at || at[strlen(part)]) continue;
+        char path[96];
+        size_t size;
+        snprintf(path, sizeof path, "Actor/Pack/%s.sbactorpack", it->actor);
+        uint8_t *pack = fs_game_file(path, &size);
+        free(pack);
+        if (!pack) continue;  // (an add-on's own: services/fs.c armor_look_patch reads the game's)
+        int k = 0;
+        while (k < n && strcmp(out[k]->name, it->name)) k++;
+        if (k == n && n < max) out[n++] = it;
+        else if (k < n && strcmp(it->actor, out[k]->actor) < 0) out[k] = it;
+    }
+    return n;
 }
 
 const GameItem *items_by_actor(const char *actor) {
@@ -340,6 +358,8 @@ bool items_available(void) {
         if (!strcmp(t->sites[k].name, "item_tick")) return true;
     return false;
 }
+
+bool items_remove_available(void) { return g_site.pouch_item_remove != 0 && items_available(); }
 
 // ---- requests, carried out on the game thread
 typedef struct { char actor[64]; int item, value, times, asked; unsigned seq; bool stack, remove; int chest; } Request;
@@ -416,6 +436,12 @@ static unsigned request(const GameItem *it, int i, int count, int chest, bool re
 
 unsigned items_request_seq(int i, int count) { return request(items_at(i), i, count, 0, false); }
 
+bool items_request_remove(int i) {
+    const GameItem *item = items_at(i);
+    if (!items_remove_available() || !item || item->cat != ITEMCAT_ARMOR || item->stack) return false;
+    return request(item, i, 1, 0, true) != 0;
+}
+
 unsigned items_request_actor(const char *actor, int count) { return request(items_by_actor(actor), 0, count, 0, false); }
 
 bool items_chests_available(void) {
@@ -483,7 +509,7 @@ void rt_item_get_one(Cpu *c, uint64_t get) {
     g_in_give = true;
     guest_call(c, get);
     g_in_give = false;
-    memcpy(c, &keep, sizeof keep);
+    cpu_put_back(c, &keep);
     static int nlog;
     if (nlog++ < 20) LOG("[items] %s caught: %d more (pickup multiplier x%d)\n", (const char *)(uintptr_t)cstr, mult - 1, mult);
 }
@@ -588,7 +614,9 @@ static bool spawn_chest(Cpu *c, const Request *req, uint64_t sstr_vt) {
 // is; sstr_vt: sead::SafeString's vtable. The name and its SafeString go on the guest stack below sp.
 void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
     { extern void rt_hearts_tick(Cpu *c); rt_hearts_tick(c); }
+    { extern void rt_champion_staged_tick(Cpu *c); rt_champion_staged_tick(c); }
     { extern void rt_ach_autosave_tick(Cpu *c); rt_ach_autosave_tick(c); }  // (#1275)
+    { extern void rt_link_perks_tick(Cpu *c); rt_link_perks_tick(c); }
     if (!atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
     Request req[32];
     pthread_mutex_lock(&g_req_lock);
@@ -630,7 +658,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
             }
             LOG("[items] take %s: %s\n", req[r].actor, result);
             pthread_mutex_lock(&g_req_lock);
-            g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
+            g_result = g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, 1, after >= 0 && after == before - 1};
             pthread_mutex_unlock(&g_req_lock);
             continue;
         }
@@ -652,7 +680,7 @@ void rt_item_tick(Cpu *c, uint64_t get, uint64_t mgr, uint64_t sstr_vt) {
         g_result = g_results[req[r].seq % 64] = (ItemResult){req[r].seq, req[r].item, req[r].asked, added};
         pthread_mutex_unlock(&g_req_lock);
     }
-    memcpy(c, keep, sizeof *c);
+    cpu_put_back(c, keep);
     free(keep);
 }
 
@@ -675,6 +703,7 @@ bool items_matches(int i, const char *text) {
 static void cmd_give(int argc, char **argv, ControlReply *r) {
     if (argc < 2 || argc > 3) { control_fail(r, "Usage: give <actor, part of a name or its pinyin> [count]"); return; }
     int count = argc == 3 ? atoi(argv[2]) : 1, i = 0, n = items_count();
+    items_names_drawn();  // (the console shows them)
     while (i < n && strcmp(g_items[i].actor, argv[1])) i++;
     if (i == n) {  // not an actor: the items whose name, actor or pinyin has this in it. One is given, several are listed
         int found = 0, first = n;
@@ -715,6 +744,7 @@ static void cmd_take(int argc, char **argv, ControlReply *r) {
         return;
     }
     int match = -1;
+    items_names_drawn();  // (the console shows them)
     for (int i = 0, n = items_count(); i < n; i++) {
         const GameItem *item = items_at(i);
         if (item->cat != ITEMCAT_ARMOR || item->stack) continue;

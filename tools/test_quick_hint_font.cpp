@@ -14,6 +14,7 @@ const char *g_romfs_dir;
 Settings g_settings;
 static int device = DEVICE_PAD, family;
 int input_last_device(void) { return device; }
+extern "C" bool input_menu_ab_swapped(void) { return false; }
 int input_pad_family(void) { return family; }
 bool settings_steam_deck(void) { return false; }
 bool pc_cursor_preview_active(void) { return false; }
@@ -31,11 +32,25 @@ GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
 bool framepace_dialogue_ui(void) { return false; }
+bool framepace_in_event(void) { return false; }
 bool input_cam_live(void) { return false; }
 bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }  // (runtime/hle/input.c)
 bool input_toggle_sprint_action(bool held) { return held; }  // (runtime/hle/input.c)
 uint64_t framepace_period_ns(void) { return 0; }
 const char *collectibles_region_name(int) { return NULL; }  // (runtime/collectibles.c: no region labels)
+// (runtime/gamefs.c, without its .nup half: a file on the disk)
+uint8_t *gf_load(const char *path, size_t max, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    uint8_t *data = size >= 0 && (size_t)size <= max ? (uint8_t *)malloc((size_t)size + 1) : NULL;
+    rewind(f);
+    if (data && fread(data, 1, (size_t)size, f) != (size_t)size) free(data), data = NULL;
+    if (data) data[size] = 0, *n = (size_t)size;
+    fclose(f);
+    return data;
+}
 }
 const char *tr(const char *s) {
     return !strcmp(s, "Sort") ? "Сортировать" : !strcmp(s, "Drop") ? "Выбросить" : !strcmp(s, "Back") ? "Назад" : !strcmp(s, "Replace") ? "Заменить" : s;

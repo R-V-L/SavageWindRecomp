@@ -10,14 +10,15 @@
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
 #include "../runtime/pc_cursor.c"
+#include "../runtime/map_strip.c"
+#include "../runtime/services/formats.c"
+void input_mouse_position(float *x,float *y){(void)x;(void)y;abort();}
 
 Settings g_settings = {.pc_cursor = true};
 GameSites g_site;
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void){}
 const char *g_game_version="1.9.0";
-int items_count(void){return 0;}
-int items_base_durability(const char *actor){(void)actor;return 0;}
 void rt_equip_set_preview_tick(Cpu *c){(void)c;}
 static uint64_t now=1000000000,frame=1;
 bool menu_cursor_free(void){return false;}
@@ -37,6 +38,7 @@ float output_ui_extra_y(void){return 0;}
 static bool test_cam_live;
 bool input_cam_live(void){return test_cam_live;}
 uint64_t framepace_script_frame(uint64_t value){return value;}
+uint64_t framepace_game_frame(void){static uint64_t frame;return ++frame;}
 void input_pc_escape(bool down){(void)down;abort();}
 void input_pc_map_axes(float out[2]){(void)out;abort();}
 void input_pc_rotate_motion(float dx,float dy){(void)dx;(void)dy;abort();}
@@ -65,8 +67,19 @@ int rt_opt_two_column(uint64_t row){return row==dual_row?0:-1;}
 int rt_opt_pointer_kind(uint64_t row){return (int)LD32(row+0x50);}
 static int quit_dialog;
 int rt_quit_dialog_back(void){return quit_dialog;}
+static uint64_t actor_file;  // a small BYML: {generalLife: 40} at 0x40
 void guest_call(Cpu *cpu,uint64_t address){
-    if(address==0x7000e30700ull){actions++;last_action=LD32(LD64(cpu->x[0])+0x36c0);}
+    if(address==0x700108dc0cull){  // the game's actor data: the file and the actor's place in it
+        assert(cpu->x[3]==0&&LD64(cpu->x[1])==0);
+        if(!strcmp((char*)(uintptr_t)cpu->x[2],"Nobody")){cpu->x[0]=0;return;}
+        strcpy((char*)(uintptr_t)(actor_file+0x80),(char*)(uintptr_t)cpu->x[2]);
+        ST64(cpu->x[1],actor_file);ST64(cpu->x[1]+8,actor_file+0x40);cpu->x[0]=1;
+    }else if(address==0x700108e7a0ull){  // has tag: Important
+        assert(LD64(cpu->x[1])==actor_file&&cpu->x[2]==0x4850af43u);
+        const char *actor=(char*)(uintptr_t)(actor_file+0x80);
+        cpu->x[0]=!strcmp(actor,"Weapon_Sword_070")||!strcmp(actor,"Weapon_Sword_080");
+    }
+    else if(address==0x7000e30700ull){actions++;last_action=LD32(LD64(cpu->x[0])+0x36c0);}
     else if(address==0x7000e2eed8ull)refreshes++;
     else if(address==0x7000d671d4ull)scroll_updates++;
     else if(address==0x7000d6ea78ull){
@@ -131,6 +144,57 @@ void guest_call(Cpu *cpu,uint64_t address){
     else abort();
 }
 
+// Show Equipment Durability (#1967): a new one's durability comes from the game's own data, without the item list. In the
+// quick selectors the numbers are there from the first frame, slide with the tiles, and each picture shows the ones made
+// with it.
+static void durability_numbers(uint64_t base) {
+    static const char *const names[]={"Weapon_Sword_001","Weapon_Sword_070","Weapon_Sword_080","Weapon_Sword_502","Nobody","Weapon_Sword_002"};
+    uint64_t screen=base,list=base+0x3a00,file=actor_file=base+0x3e00;
+    memset((void*)(uintptr_t)base,0,0x5000);
+    memcpy((void*)(uintptr_t)file,"YB\2\0",4);ST32(file+4,0x10);ST32(file+12,0x40);
+    ST32(file+0x10,1u<<8|0xc2);ST32(file+0x14,0xc);ST32(file+0x18,0x18);strcpy((char*)(uintptr_t)(file+0x1c),"generalLife");
+    ST32(file+0x40,1u<<8|BYML_DICT);ST32(file+0x44,(uint32_t)BYML_INT<<24);ST32(file+0x48,40);
+    g_site.actor_info=base+0x3f80;ST64(base+0x3f80,base+0x3f00);
+    g_site.actor_info_lookup=0x700108dc0cull;g_site.actor_info_has_tag=0x700108e7a0ull;
+    ST64(screen+0x37a8,list);ST32(screen+0x3884,UINT32_MAX);ST32(list+0x2ac,7);
+    for(unsigned i=0;i<6;i++) {
+        uint64_t item=base+0x4000+0x100*i,name=item+0x90;
+        strcpy((char*)(uintptr_t)name,names[i]);
+        ST32(item+0x20,1000+i);ST8(item+0x25,1);ST64(item+0x30,name);
+        ST64(screen+0x37c8+8*i,item);ST32(screen+0x3888+4*i,i);
+    }
+    Cpu cpu={0};cpu.sp=base+0x4f00;
+    static const int maxima[]={40,40,0,0,0,40};
+    for(unsigned i=0;i<6;i++)assert(durability_maximum(&cpu,base+0x4090+0x100*i)==maxima[i]);
+    DurabilityLabel l[DURABILITY_LABELS];
+    g_settings.show_durability=true;
+    // the first item in the middle; the lent sword, the One-Hit Obliterator and what the game doesn't know have no number
+    float *row=(float*)(uintptr_t)(list+0x2c0);*row=-94;
+    quick_selector_durability(&cpu,screen,6,false,false);inventory_durability_drawn(&cpu,screen);
+    unsigned first=inventory_durability_sent();
+    // the next one is chosen: the game moves the tiles after the numbers are read, and draws them after that
+    quick_selector_durability(&cpu,screen,6,false,false);*row=-112.8f;
+    inventory_durability_drawn(&cpu,screen+8);inventory_durability_drawn(&cpu,screen);
+    unsigned second=inventory_durability_sent();
+    inventory_durability_taken(first);
+    assert(inventory_durability(l)==2&&inventory_durability_quick());
+    assert(l[0].x==6&&l[0].current==1000&&l[0].maximum==40&&l[1].x==100&&l[1].current==1001&&l[1].alpha==1);
+    inventory_durability_taken(second);
+    assert(inventory_durability(l)==2&&fabsf(l[0].x+12.8f)<.01f&&fabsf(l[1].x-81.2f)<.01f);
+    // a tile sliding in at the end of the row: its number fades in with it
+    *row=-6*94+2*94+23.5f;
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(inventory_durability(l)==2&&l[0].current==1001&&l[0].alpha==1&&l[1].current==1005&&fabsf(l[1].alpha-.5f)<.01f);
+    // another item in the place of the one that was read, or a row that makes no sense: no number
+    ST64(screen+0x37c8+8*5,base+0x4100);
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(inventory_durability(l)==1);
+    *row=NAN;
+    inventory_durability_drawn(&cpu,screen);inventory_durability_taken(inventory_durability_sent());
+    assert(!inventory_durability(l));
+    g_settings.show_durability=false;memset((void*)(uintptr_t)base,0,0x5000);
+}
+
 int main(void) {
     g_settings.hud_edges=true;test_shape=.9f;
     assert(fabsf(dialogue_extra_y()-40)<.001f);
@@ -144,6 +208,7 @@ int main(void) {
     memory=mmap((void*)GUEST_LO,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
 #endif
     assert(memory==(void*)GUEST_LO);
+    durability_numbers(GUEST_LO+0x100);
     uint64_t screen=GUEST_LO+0x100,rows=GUEST_LO+0x500,row=GUEST_LO+0x600;
     uint64_t table=GUEST_LO+0x800,entries=GUEST_LO+0x900,button=GUEST_LO+0xa00;
     g_site.opt_screen_rows=0x36b0;g_site.opt_table=table;
@@ -535,10 +600,22 @@ int main(void) {
     // WASD's pointer-map navigation remains available after controller use.
     pointer_gamepad_input=true;event.type=SDL_EVENT_KEY_DOWN;event.key.scancode=SDL_SCANCODE_W;
     assert(!pc_cursor_event(&event)&&!pointer_gamepad_input&&pc_cursor_map_navigation());
+    // A click acts on what was under the pointer as the button went down, though the hand had moved on by the time the
+    // game's UI looked at the mouse (#1947). The next frame the pointer is where the hand is.
+    map_canvas_active=false;active=focused=true;window_width=1280;window_height=720;
+    frame++;sample_pointer();
+    event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=360;event.button.y=360;
+    assert(pc_cursor_event(&event));
+    event.type=SDL_EVENT_MOUSE_MOTION;event.motion.x=458;event.motion.y=360;event.motion.xrel=98;
+    assert(pc_cursor_event(&event));
+    frame++;sample_pointer();assert(frame_press&&!click_pending);
+    event.type=SDL_EVENT_MOUSE_BUTTON_UP;event.button.x=458;assert(pc_cursor_event(&event));
+    frame++;sample_pointer();assert(click_pending&&point[0]==-280&&point[1]==0);
+    click_pending=false;frame++;sample_pointer();assert(point[0]==-182);
     pc_cursor_reset();assert(!options_scroll_valid&&!options_screen_active&&!options_rows_active);
     assert(!pointer_gamepad_input);
     puts("PASS: controller opens/owns map, native helper bypass, cursor-cache release outside window, stick dead zone, mouse reclaim and WASD preservation");
-    // Quick equipment: movement/click/drag cannot select; wheel moves once and
+    // Quick equipment: clicks cannot select, nor movement as the menu opens; wheel moves once and
     // clamps. The cursor is hidden even if its old absolute position is outside.
     quick_test_screen=GUEST_LO+0xa000;quick_test_list=GUEST_LO+0xe000;
     ST64(sa+8*0x2d,quick_test_screen);ST64(quick_test_screen,0x7001cf51d8ull);
@@ -560,6 +637,20 @@ int main(void) {
     assert(pc_cursor_event(&event));frame++;native_special(&cpu,sa,0);assert(quick_test_moves==1);
     event.wheel.y=1;assert(pc_cursor_event(&event));frame++;native_special(&cpu,sa,0);
     assert(quick_test_moves==2&&LD32(quick_test_screen+0x387c)==20);
+    // A clear move to the side chooses (#1564): an item for 300 counts, half as many at sensitivity 2
+    #define QUICK_MOVE(x,y,moves,item) do {event.type=SDL_EVENT_MOUSE_MOTION;event.motion.xrel=x;event.motion.yrel=y; \
+        assert(pc_cursor_event(&event));frame++;assert(native_special(&cpu,sa,0)); \
+        assert(quick_test_moves==moves&&LD32(quick_test_screen+0x387c)==item);} while(0)
+    g_settings.mouse_sens=1;
+    QUICK_MOVE(400,0,2,20);                         // just after the wheel: nothing
+    now+=QUICK_REST_NS+1;ST32(quick_test_screen+0x387c,10);
+    QUICK_MOVE(200,0,2,10);QUICK_MOVE(1000,20,3,20);QUICK_MOVE(1000,0,3,20);  // a flick: one item, then a short rest
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(310,0,4,30);
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(900,0,4,30);  // the end of the list holds, and the way back is not longer
+    now+=QUICK_REPEAT_NS+1;QUICK_MOVE(-310,0,5,20);
+    now+=QUICK_REST_NS+1;QUICK_MOVE(-200,0,5,20);now+=QUICK_REST_NS+1;QUICK_MOVE(-200,0,5,20);  // a pause between
+    now+=QUICK_REST_NS+1;QUICK_MOVE(-100,350,5,20);QUICK_MOVE(-250,0,5,20);  // up and down
+    now+=QUICK_REST_NS+1;g_settings.mouse_sens=2;QUICK_MOVE(160,0,6,30);now+=QUICK_REPEAT_NS+1;QUICK_MOVE(-160,0,7,20);g_settings.mouse_sens=0;
     event.type=SDL_EVENT_KEY_DOWN;event.key.scancode=SDL_SCANCODE_RIGHT;
     assert(!pc_cursor_event(&event));assert(pc_cursor_buttons(1ull<<14)==(1ull<<14));
     ST32(g_site.pause_state,0);ST64(sa+8*0x2d,0);pc_cursor_frame();assert(!quick_wheel_only);
@@ -591,6 +682,13 @@ int main(void) {
     assert(activations==old_activations+1);
     point[1]=-154;click_pending=true;
     rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==other&&LD32(manager+0x10)==1&&!click_pending);
+    // The clicked item stays the selected one while the game opens its window, though the pointer has moved on (#1947)
+    point[1]=-96;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==other);
+    now+=300000000;motion_at=now;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
+    assert(activated_node==node);
+    point[1]=-154;click_pending=true;rt_pc_cursor_manager(&cpu,0x7000f57da8,0x7000123404);
     assert(activated_node==other&&LD32(manager+0x10)==1&&!click_pending);
     // Quit opens a different screen over Game Over. Its nodes must own hover
     // and clicks; the underlying Continue/Quit controls must not steal focus.
@@ -770,12 +868,63 @@ int main(void) {
     assert(pc_cursor_sensor_active());
     assert(pc_cursor_buttons((1ull<<12)|(1ull<<5))==(8|(1ull<<5)));
     assert(pc_cursor_buttons(1ull<<5)==(1ull<<5));
+    // The interactive map's strip up over it: closed, D-pad Left is still the sensor's; open, it isn't; the map gone, it is
+    StripView strip={-168,-251,42,{-590,-335,-490,-305},true,false};
+    map_strip_frame(&strip);assert(pc_cursor_buttons(1ull<<12)==8);
+    map_strip_act(STRIP_OPEN);assert(!pc_cursor_sensor_active()&&pc_cursor_map_navigation()&&pc_cursor_buttons(1ull<<12)==1ull<<12);
+    now+=200000000;assert(pc_cursor_buttons(1ull<<12)==8);
+    // A click on an icon is the strip's alone; one on the map beside it, and its release over the strip, the map's
+    map_strip_frame(&strip);
+    {
+        window_width=1280;window_height=720;
+        SDL_Event click={0};click.button.button=SDL_BUTTON_LEFT;click.button.x=640;click.button.y=360+251;
+        unsigned p=presses,r=releases;
+        click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p&&!held);
+        click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r&&map_strip_switched()==1u<<4);
+        click.button.y=360;click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;assert(pc_cursor_event(&click)&&presses==p+1&&held);
+        click.button.y=360+251;click.type=SDL_EVENT_MOUSE_BUTTON_UP;assert(pc_cursor_event(&click)&&releases==r+1&&!held&&!map_strip_switched());
+    }
+    now+=200000000;
     pointer_gamepad_input=true;assert(!pc_cursor_sensor_active());
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));
     pointer_gamepad_input=false;map_canvas_active=false;
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));
     map_canvas_active=true;g_settings.pc_cursor=false;
     assert(pc_cursor_buttons(1ull<<12)==(1ull<<12));g_settings.pc_cursor=true;
+    // The slate's Album and Compendium (#1864): a wheel notch is one flick of the right stick, down to the next page
+    {
+        uint64_t mgr=(uint64_t)(uintptr_t)memory+0xb000,list=mgr+0x100,page=mgr+0x400,box=mgr+0x600,state=mgr+0x800;
+        memset((void*)(uintptr_t)mgr,0,0x900);
+        uint64_t old_mgr=g_site.screen_mgr,old_pause=g_site.pause_state;
+        g_site.screen_mgr=mgr+0x80;ST64(mgr+0x80,mgr);g_site.pause_state=state;ST32(state,2);
+        ST32(mgr+0x28,0x55);ST64(mgr+0x30,list);
+        ST64(list+8*0x3e,box);
+        ST8(page+0xfe,2);map_canvas_active=false;
+        const uint64_t pages[]={0x7001ce67b0ull,0x7001ce9080ull};
+        for(unsigned i=0;i<2;i++) {
+            ST64(page,pages[i]);ST64(list+8*0x20,i?0:page);ST64(list+8*0x21,i?page:0);now+=1000000000;wheel=0;assert(!pc_cursor_page_stick());
+            wheel=-1;assert(pc_cursor_page_stick()==1&&!wheel);
+            now+=79000000;assert(pc_cursor_page_stick()==1);
+            now+=1000000;assert(!pc_cursor_page_stick());now+=1000000000;assert(!pc_cursor_page_stick());
+            wheel=1;assert(pc_cursor_page_stick()==-1);now+=1000000000;assert(!pc_cursor_page_stick());
+            // Three notches are three flicks with the stick at rest between them; a long spin ends soon after
+            unsigned flicks=0;int last=0;
+            wheel=-3;for(int t=0;t<300;t++){int v=pc_cursor_page_stick();assert(v>=0);flicks+=v&&!last;last=v;now+=10000000;}
+            assert(flicks==3&&!wheel);
+            wheel=-40;flicks=0;for(int t=0;t<300;t++){int v=pc_cursor_page_stick();flicks+=v&&!last;last=v;now+=10000000;}
+            assert(flicks==4&&!wheel);
+        }
+        // Off, or the controller's turn: untouched. A question over the page, or the Runes: the notches are dropped
+        g_settings.pc_cursor=false;wheel=-1;assert(!pc_cursor_page_stick()&&wheel==-1);g_settings.pc_cursor=true;
+        ST8(box+0xfe,2);assert(!pc_cursor_page_stick()&&!wheel);ST8(box+0xfe,0);
+        ST64(list+8*0x21,0);ST64(list+8*0x1f,page);ST64(page,0x7001cea188ull);wheel=-1;assert(!pc_cursor_page_stick()&&!wheel);
+        // Any other screen keeps its own wheel: the map (the page hidden), the inventory, play
+        ST64(list+8*0x1f,0);ST64(list+8*0x20,page);ST64(page,pages[0]);ST8(page+0xfe,0);wheel=-1;assert(!pc_cursor_page_stick()&&wheel==-1);
+        ST8(page+0xfe,2);ST32(state,4);assert(!pc_cursor_page_stick()&&wheel==-1);
+        ST32(state,0);assert(!pc_cursor_page_stick()&&wheel==-1);
+        wheel=0;g_site.screen_mgr=old_mgr;g_site.pause_state=old_pause;map_canvas_active=true;
+        memset((void*)(uintptr_t)mgr,0,0x900);
+    }
     // The panel's visibility survives a trip to the compendium; a one-tick
     // open request cannot tell us who should receive input on return.
     sensor_test_screen=(uint64_t)(uintptr_t)memory+0xb000;
@@ -788,7 +937,7 @@ int main(void) {
     ST8(sensor_test_panel+0x5a,255);assert(map_sensor_panel(&cpu,sensor_test_screen));
     ST8(sensor_test_panel+0x58,0);assert(!map_sensor_panel(&cpu,sensor_test_screen));
     sensor_test_screen=sensor_test_panel=0;pc_cursor_reset();assert(!pc_cursor_sensor_active());
-    puts("PASS: DLC navigation and Adventure Log scrolling; Options scroll/click/shared focus, SDL ownership/cursor visibility, page rebuild, Adventure Log/Ability Controls list registry, stationary hover, nested category clicks/locks, viewport preservation, pause header transitions/modal priority, quit question over Options, setting gate and reboot reset (synthetic host state).");
+    puts("PASS: DLC navigation and Adventure Log scrolling; Options scroll/click/shared focus, SDL ownership/cursor visibility, page rebuild, Adventure Log/Ability Controls list registry, stationary hover, nested category clicks/locks, viewport preservation, pause header transitions/modal priority, quit question over Options, setting gate and reboot reset, durability numbers on the sliding tiles (synthetic host state).");
 #ifdef _WIN32
     VirtualFree(vt_memory,0,MEM_RELEASE);
     VirtualFree(memory,0,MEM_RELEASE);

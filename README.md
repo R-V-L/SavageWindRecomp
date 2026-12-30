@@ -73,13 +73,14 @@ your own copy of the game.
 
 ## Features
 
-- The whole game and both DLC, from your own copy, every file checked at setup
+- The whole game and both DLC, from your own copy, every file checked at setup: from extracted folders, or played
+  straight from a NUP file
 - Frame rates from 30 to 360 fps, or your display's own rate
 - Resolutions up to 4K and beyond, and ultrawide
 - Upscaling with NVIDIA DLSS (and DLAA), Intel XeSS, AMD FSR 3, FSR 4 and FSR 1
 - Frame generation with AMD FSR 3 or NVIDIA DLSS (RTX 40 and newer; 3x and 4x on RTX 50), and NVIDIA Reflex
-- Ray tracing (work in progress, off by default): traced sun shadows, reflections and indirect light, with RT
-  presets, on graphics cards that have it
+- Ray tracing (work in progress, off by default): traced sun, lamp and torch shadows, reflections and indirect light,
+  with RT presets, on graphics cards that have it
 - Graphics presets from Potato, below console quality, to Savage, far beyond it
 - Longer draw distance, sharper shadows, adjustable field of view, colour grading and HDR
 - Keyboard and mouse with real mouse camera, and any controller, gyro included (Steam Input, DSU servers, handhelds)
@@ -89,11 +90,12 @@ your own copy of the game.
 - One-click updates from Savage Wind Configuration, with Stable or Nightly builds
 - Mods: a mod loader with load order and conflicts, mods with their own code and code patches (.pchtxt, .ips), and
   [SWMM+](https://github.com/Revivedx/SWMMPlus), which ports Wii U and Switch 1.6.0 mods to 1.9.0 ([Mods](#mods))
-- 85 achievements (off by default), many with a reward: the items only amiibo figures drop
+- 64 achievements and three bonus ones (off by default), many with a reward: the items only amiibo figures drop
 - Gameplay options such as Mirrored world, rain and thunderstorm frequency, Skip fast travel animation, Equip Set and
   equipment durability numbers, all off by default
 - Photo mode, colour vision filters, accessibility options, cheats and a teleport
   ([Cheats and assists](docs/cheats-and-assists.md))
+- An interactive map with Korok seeds, shrines, chests and more, what is done and what is left (off by default)
 - Settings search in the F1 menu and in Savage Wind Configuration
 - Discord Rich Presence (off by default)
 - Tilink Beats (experimental, off by default): a radio for the Master Cycle Zero, with the game's own music or your
@@ -112,10 +114,11 @@ supported.
      ([docs/linux.md](docs/linux.md)).
    - **Linux on ARM:** the file ending in `aarch64.AppImage`. It is highly experimental.
    - **macOS (Apple Silicon):** the file ending in `macOS.dmg`. Open it and drag **Savage Wind** onto Applications.
-     It isn't notarized, so the first time Control-click the app and choose **Open**
-     ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
-2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`). Then choose **Set up game files**.
-   It checks the version, copies the files and recompiles the game code once, about 15 minutes on a 12-thread CPU.
+     It isn't notarized, so macOS blocks the first start: then choose **Open Anyway** in System Settings >
+     Privacy & Security ([docs/macos.md](docs/macos.md)). Experimental: the maintainers don't test macOS themselves.
+2. Start it and choose the folder with your extracted game (`exefs/` and `romfs/`), or your NUP file ([what they must
+   hold](#your-game-files)). Then choose **Set up game files**. It checks every file, copies a folder's files (a NUP file is
+   played where it is) and recompiles the game code once, about 15 minutes on a 12-thread CPU.
    Your own files aren't changed.
 3. Play. Settings and languages are in the game's Options. **Savage Wind Configuration** has your game files and the
    rest of the settings.
@@ -125,6 +128,42 @@ AppImages. Before that, extract the new zip over the old folder or use the new A
 release's app over the old one. Your game files, saves and settings stay.
 
 Something wrong? See the [FAQ](docs/FAQ.md), which also lists the known issues.
+
+## Your game files
+
+Only version **1.9.0** works, as extracted folders or as one NUP file (`.nup`, since 0.7.3).
+
+**Extracted folders:**
+
+```
+any folder/
+  exefs/   main, main.npdm, rtld, sdk, subsdk0
+  romfs/   the complete RomFS: base game + the 1.9.0 update
+  aoc1/    optional: the first DLC's RomFS, version 3.0
+  aoc2/    optional: the second DLC's RomFS (System/AocVersion.txt)
+```
+
+**A NUP file:** the same files in one container, without encryption. The game is played straight from it.
+
+```
+YourGame.nup
+  the game
+    exefs/   main, main.npdm, rtld, sdk, subsdk0
+    romfs/   the complete RomFS: base game + the 1.9.0 update
+  first DLC (optional)
+    romfs/   the first DLC's RomFS, version 3.0
+  second DLC (optional)
+    romfs/   System/AocVersion.txt
+```
+
+- The update can also be a package of its own beside the base game's.
+- The DLC goes in whole, both or none, and never merged into the game's `romfs/`.
+- Already set up from folders? **Convert to a NUP file**, on the Game files page of Savage Wind Configuration, makes one.
+- `.nsp` and `.xci` files don't work, renamed to `.nup` neither, and support for them will not be added.
+
+**Nintendo Switch 2 is not supported for now**, and neither is the game's Nintendo Switch 2 Edition.
+
+More in [Game files](docs/game-files.md) and the [FAQ](docs/FAQ.md#extracted-folders-or-a-nup-file-which-one-should-i-use).
 
 ## Saves
 

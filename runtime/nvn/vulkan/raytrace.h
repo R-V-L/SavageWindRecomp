@@ -16,6 +16,9 @@
 #define RTR_PUSH_OFF 116
 #define RTR_PUSH 76
 
+// A draw of the game's local light pass (exec.c): its fragment block 4, for the reflections of lamps, torches and fires
+void rtr_ll_light(const float *cb, uint32_t bytes);
+
 bool rtr_wanted(void);                // Video > Ray tracing, or SAVAGEWIND_RT (device.c: the extensions are asked for)
 void rtr_set_supported(bool can);     // (device.c) the device has what ray tracing takes
 bool rtr_supported(void);
@@ -29,7 +32,8 @@ void rtr_name_address(uint64_t a);  // (a device fault's address: which ray trac
 // A triangle list about to be drawn with a capture program (the translating thread): its indices are copied, room
 // for its vertices is taken and pc gets its push constants. cam: its camera block (the vertex stage's constant buffer
 // at slot 3: the view in rows 0-2, the projection in rows 7-10; NULL: none, the scene's camera places it). kind: 1 the scene's G-buffer, 2 a shadow map.
-// cull: the faces the game culls, by their winding in its clip space (0 none, 1 counter-clockwise, 2 clockwise).
+// cull: the faces the game culls, by their winding in its clip space (0 none, 1 counter-clockwise, 2 clockwise);
+// 4 more: it glows, 8 more: it is ground cover (the ambient occlusion's rays pass it).
 // geo: what tells its mesh from others (its index range and vertex streams, its shaders), for the kept structures.
 // false: not captured (no room, or a camera it can't place); pc is then one that writes nothing that is used.
 bool rtr_capture(uint64_t frame, uint64_t geo, const float *cam, uint64_t iaddr, uint32_t itype, uint32_t count, uint32_t first,
@@ -58,6 +62,7 @@ VkDescriptorImageInfo rtr_radd_info(void);
 // back, times the albedo, at half the scene's size; the composition passes add it (maxwell/shader.h maxwell_rt_gi).
 // It is traced with the reflections (rtr_reflections is on for it alone too).
 bool rtr_indirect(void);
+float rtr_ao(void);
 VkDescriptorImageInfo rtr_gi_info(void);
 void rtr_flush_albedo(VkImageView albedo);
 // The reflections are traced at the flush, and again if the game draws more into the G-buffer afterwards (the water):
@@ -76,4 +81,10 @@ void rtr_scene_done(VkCommandBuffer cb, VkImage scene, VkFormat fmt, uint32_t w,
 // SAVAGEWIND_RT_SUN_SIZE=<radians>: the cone's half angle. The game's shadow passes read the mask
 // (maxwell/shader.h maxwell_rt_shadow): rtr_shadows gives that 1 or 2.
 int rtr_shadows(void);
+// Ray traced shadows of the local lights (Video > Ray-traced lamp and torch shadows, SAVAGEWIND_RT_LL=1): the local light
+// pass's variant (maxwell/shader.h maxwell_rt_ll) reads rtr_ll_data in a uniform block at RT_LL_BINDING: a = the frame's
+// structure by its address (low, high), 1 once this frame's is built (0: the pass lights as the game does), the
+// instance mask of the rays; o = the origin of the structure's space in the world.
+bool rtr_local_shadows(void);
+void rtr_ll_data(uint32_t a[4], float o[4]);
 VkDescriptorImageInfo rtr_mask_info(void);

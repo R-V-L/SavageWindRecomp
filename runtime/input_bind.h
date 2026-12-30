@@ -27,7 +27,8 @@ enum {
     BIND_MENU_SUBTAB_PREV, BIND_MENU_SUBTAB_NEXT,        // pause menu sub-tab switch (mirrors right stick left/right)
     BIND_CONSOLE,                                        // opens/closes the console (runtime/ui/menu.mm; keyboard only)
     BIND_DURABILITY,                                     // inventory and Quick Replace only
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability
+    BIND_MAP_PLACES,                                     // the game's map with Cheats > Interactive map on: opens it
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + walk + tilt + gyro + fly + sub-tab + console + durability + map
 };
 // BIND_DEV_ANY (a capture only): the next press of either device is taken, a controller button for the controller side,
 // a key or mouse button for the keyboard side (only the stick-direction slots ignore the controller)
@@ -35,9 +36,10 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY, BIND_DEV_ANY };
 // Gyro grouping is for the UI. Walk, Tilt and gyro bindings allow duplicates on both devices and never take part
 // in swaps, including when a legacy slot is rebound to their input. Other host slots keep their shared context.
 static inline bool bind_key_gyro(int slot) { return slot >= BIND_GYRO_UP && slot <= BIND_GYRO_CENTER; }
+// A shortcut of one menu: it may share its key with anything (the stick click with gameplay crouch)
+static inline bool bind_slot_shares(int slot) { return slot == BIND_DURABILITY || slot == BIND_MAP_PLACES; }
 static inline bool bind_key_same_context(int a, int b) {
-    // A menu shortcut may share the stick click with gameplay crouch.
-    if (a == BIND_DURABILITY || b == BIND_DURABILITY) return false;
+    if (bind_slot_shares(a) || bind_slot_shares(b)) return false;
     if ((a == BIND_MENU_SUBTAB_PREV || a == BIND_MENU_SUBTAB_NEXT) &&
         (b == BIND_MENU_SUBTAB_PREV || b == BIND_MENU_SUBTAB_NEXT))
         return true;
@@ -61,6 +63,7 @@ enum { DEVICE_KEYBOARD, DEVICE_PAD };
 int input_last_device(void);
 int input_pad_family(void);  // the open controller: 0 Nintendo / other / none, 1 Xbox, 2 PlayStation, 3 Steam Deck
 bool input_window_focused(void);
+bool input_menu_ab_swapped(void);  // a game menu is up with Controls > Swap A and B in game menus on
 bool input_pad_focused(void);  // the controller device with Controls > Controller in background on
 #define BIND_VALVE_VENDOR 0x28de  // (USB vendor of the Steam Deck's controls and of Steam Input's virtual pads)
 #define BIND_DECK_PRODUCT 0x1205  // (the Steam Deck's controls, read directly)
@@ -75,6 +78,9 @@ extern int16_t g_bind_pad[BIND_KEY_COUNT];  // PADB value, -1 = none; use bind_p
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode or BIND_MOUSE + button per input (0 = none)
 extern int16_t g_bind_pad2[BIND_KEY_COUNT]; // optional secondary PADB value, -1 = none
 extern int16_t g_bind_key2[BIND_KEY_COUNT]; // optional secondary SDL_Scancode or BIND_MOUSE + button (0 = none)
+// BIND_MAP_PLACES until it is given a binding of its own: what D-pad Down is bound to
+#define BIND_FOLLOW (-2)
+int bind_host(int dev, int slot, bool alt); // what the slot answers to now, with that
 bool bind_pad_slot(int slot);               // raw buttons, walk, tilt, gyro and fly; false for stick directions
 
 const char *bind_input_name(int slot);         // "Pause menu", "Move forward", "Camera up"...
@@ -129,6 +135,9 @@ int bind_pad_from_name(const char *name);
 // preserving JumpButtonChange and raw Switch injection. Before act_schema = 2, legacy ini raw-button rebinds migrate
 // for action/device pairs without an act_* line. Menus also use the Switch layer. input.c publishes host state.
 #define ACT_COUNT 41
+// Not one of the game's: its ledge prompt (climbing down from an edge) on a binding of its own. For act_set and act_set2,
+// and in the ini (act_key_41 = ...)
+#define ACT_CLIMB_DOWN 41
 enum { ACT_FOLLOW = -1, ACT_NONE = -2 };
 extern int16_t g_act_key[ACT_COUNT];  // SDL_Scancode / BIND_MOUSE + button, or ACT_NONE
 extern int16_t g_act_pad[ACT_COUNT];  // PADB value or ACT_NONE
@@ -136,7 +145,10 @@ extern int16_t g_act_key2[ACT_COUNT]; // optional secondary key, or ACT_NONE
 extern int16_t g_act_pad2[ACT_COUNT]; // optional secondary controller button, or ACT_NONE
 // An action as a capture slot: bind_capture_begin(dev, BIND_ACTION + id)
 #define BIND_ACTION 0x100
-static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot < BIND_ACTION + ACT_COUNT; }
+static inline bool bind_slot_is_action(int slot) { return slot >= BIND_ACTION && slot <= BIND_ACTION + ACT_CLIMB_DOWN; }
+// The rows of the actions on the Controls pages, 0 to ACT_COUNT: the ledge prompt's comes right after Interact's
+static inline int act_row(int row) { return row == 0 ? 0 : row == 1 ? ACT_CLIMB_DOWN : row - 1; }
+int act_bound(int dev, int id, bool second);  // the stored binding of an action or the ledge prompt, or ACT_NONE
 
 // Rotate a signed stick vector (+X right, +Y up) in 90-degree clockwise steps (0=off, 1=90 CW, 2=180, 3=90 CCW).
 static inline int32_t input_stick_neg(int32_t v) { return v <= -32767 ? 32767 : v >= 32767 ? -32767 : -v; }
@@ -162,10 +174,15 @@ bool act_is_default(int id);                  // both sides equal their factory 
 bool act_hidden(int id);                      // no code reaches it in the game (or only by a computed number): not on the page
 const char *act_name(int id);                 // what the game does with it, or NULL while unknown
 int act_switch_button(int id);                // the Switch input (BIND_*) in the game table (1.9.0 fallback before boot)
-// The host button a Switch face button's prompt character stands for in play (dev BIND_DEV_PAD / BIND_DEV_KEY, sw
-// BIND_A..BIND_Y): the one every action the game asks about on that Switch button is bound to, or -1 when they differ
-// (the character keeps following the Switch layer, g_bind_pad / g_bind_key)
+// The host button a Switch button's prompt character stands for in play (dev BIND_DEV_PAD / BIND_DEV_KEY, sw
+// BIND_A..BIND_ZR, the character the game draws: with its Swap jump and cancel, B for Jump and X for Sprint / Cancel):
+// the one every action of that family answers to (act_effective), or, when they differ, the one of the action its
+// prompts mostly name (Interact, Cancel, Jump, Attack...); -1 when that one is unbound (the character keeps following the
+// Switch layer, g_bind_pad / g_bind_key)
 int act_prompt_host(int dev, int sw);
+// What action id answers to on one device now (act_pad_host's swap, Lower shield following Sprint); *how (may be NULL):
+// 0 a binding of its own or none, 1 its factory binding, 2 following Sprint
+int act_effective(int dev, int id, int *how);
 // The game asked about action id in the last ms milliseconds (its HUD shows what it can do now: Activate rune while a
 // rune is out)
 bool act_asked_within(int id, unsigned ms);
@@ -174,11 +191,17 @@ bool act_asked_within(int id, unsigned ms);
 #define ACT_LOWER_SHIELD 9  // ("Lower shield": also puts the weapon away)
 #define ACT_CANCEL 14
 #define ACT_CROUCH 17
+#define ACT_BOW 18
 void act_jump_swap(bool on);  // the game's Swap jump and cancel, from runtime/hle/input.c: factory pad answers follow it
 bool act_sprint_custom(void);  // Sprint has a binding of its own: the game asks for the action, not for B (toggle sprint)
 bool act_cycle_live(void);  // the game asks about Cycle accelerate (38) every frame: Link rides the Master Cycle Zero
 // The HUD's A prompt: 0 while it isn't shown, else a hash of its label (the same text: the same prompt, in any language)
 uint32_t act_a_prompt_label(void);
+uint32_t act_label_hash(const uint16_t *text);  // what act_a_prompt_label gives for these words (UTF-16)
+bool act_climb_bound(void);                     // the ledge prompt has a binding
+void prompt_text_poll(void);                    // (runtime/prompt_text.c: reads those words once the prompt has a binding)
+bool act_climb_prompt(void);                    // ... and that prompt is on screen
+void act_climb_label(uint32_t label);           // the words it is known by (0: unknown, Interact keeps the prompt)
 // A pane of the HUD's A slot by name (DoCommand_00 > N_A_00 > ...), or 0
 uint64_t act_a_slot_pane(const char *name);
 // A pane of one of the HUD's four face-button diamond slots (slot 0..3: N_A_00, N_B_00, N_X_00, N_Y_00), or 0
@@ -189,7 +212,11 @@ void act_reset(void);                         // every action back to the defaul
 // Host state in, from runtime/hle/input.c. Main thread, on every key / button event:
 uint64_t act_scan_keys(uint64_t key_buttons, int (*held)(int scancode));    // actions the keyboard side holds
 uint64_t act_scan_pad(uint64_t pad_buttons, uint32_t host_buttons);         // ... the controller side holds
-uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // gameplay A/B/X/Y from action bindings
+uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons); // the runtime's A/B/X/Y in play
+uint64_t act_scope_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);    // the game's in the scope, prompts following
+bool act_window_confirm(bool talk, int (*held)(int scancode), uint32_t host_buttons);          // a window's A through its other button
+uint64_t act_game_buttons(uint64_t raw, int (*held)(int scancode), uint32_t host_buttons);     // the game's A/B/X/Y in play
+void act_added(uint64_t set);                                                // (held by no binding of theirs: before act_poll)
 void act_moving(bool on);                                                    // (Link moving: before act_poll)
 void act_publish(uint64_t keys, uint64_t pads);                             // (bit per action)
 // The controller poll (game thread, once per GetNpadStates): freezes the held / pressed sets the game's queries see.

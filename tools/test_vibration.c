@@ -1,5 +1,6 @@
 // Synthetic HID -> SDL checks, with no game files or physical controller. make test-vibration
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
 #include "../runtime/hle/vibration.c"
@@ -12,6 +13,11 @@ static unsigned calls;
 static uint16_t motor_low, motor_high;
 static uint32_t duration;
 static int rumble_delay_ms;
+static pthread_mutex_t test_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t test_sync_cond = PTHREAD_COND_INITIALIZER;
+static bool block_rumble;
+static bool rumble_entered;
+static bool rumble_release;
 static void sleep_ms(int ms) {
     struct timespec ts = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L};
     nanosleep(&ts, NULL);
@@ -24,15 +30,68 @@ static double mono_ms(void) {
 Uint64 SDL_GetTicks(void) { return now; }
 bool SDL_RumbleGamepad(SDL_Gamepad *pad, Uint16 low, Uint16 high, Uint32 ms) {
     assert(pad);
+    pthread_mutex_lock(&test_sync_lock);
+    if (block_rumble) {
+        rumble_entered = true;
+        pthread_cond_broadcast(&test_sync_cond);
+        while (!rumble_release) pthread_cond_wait(&test_sync_cond, &test_sync_lock);
+    }
+    pthread_mutex_unlock(&test_sync_lock);
     if (rumble_delay_ms > 0) sleep_ms(rumble_delay_ms);
     motor_low = low; motor_high = high; duration = ms; calls++;
     return true;
 }
+static int tension;
+static unsigned effects;
+static uint8_t effect[47];
+static SDL_GamepadType pad_type = SDL_GAMEPAD_TYPE_XBOXONE;
+SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *pad) { (void)pad; return pad_type; }
+bool SDL_SendGamepadEffect(SDL_Gamepad *pad, const void *data, int size) {
+    assert(pad && size == sizeof effect);
+    memcpy(effect, data, sizeof effect);
+    effects++;
+    return true;
+}
+static bool haptics;
+static bool fake_spk_on;
+static int fake_spk_vol;
+bool dualsense_haptics(SDL_Gamepad *pad) { return pad && haptics; }
+static unsigned leds, led;
+bool SDL_SetGamepadLED(SDL_Gamepad *pad, Uint8 r, Uint8 g, Uint8 b) { assert(pad); led = r << 16 | g << 8 | b; leds++; return true; }
+static int life = -1;
+bool link_health_read(int *cur_q, int *max_q) { if (life < 0) return false; *cur_q = life; *max_q = 20; return true; }
+void dualsense_speaker_sync(SDL_Gamepad *pad, bool focused) { (void)pad; (void)focused; }
+bool dualsense_speaker_hid_state(int *vol) {
+    if (vol) *vol = fake_spk_on ? fake_spk_vol : 0;
+    return fake_spk_on;
+}
 static void update_sync(SDL_Gamepad *pad, bool focused) {
-    vibration_update(pad, focused);
+    vibration_update(pad, focused, tension);
     vibration_flush();
 }
 const char *SDL_GetError(void) { return "test"; }
+
+typedef struct {
+    SDL_Gamepad *pad;
+    atomic_bool started;
+    atomic_bool done;
+} PadThreadArg;
+
+static void *pad_close_thread(void *arg) {
+    PadThreadArg *a = arg;
+    atomic_store(&a->started, true);
+    vibration_pad_closed(a->pad);
+    atomic_store(&a->done, true);
+    return NULL;
+}
+
+static void *speaker_off_thread(void *arg) {
+    PadThreadArg *a = arg;
+    atomic_store(&a->started, true);
+    vibration_speaker_off();
+    atomic_store(&a->done, true);
+    return NULL;
+}
 
 // Unrelated HID / settings dependencies. Keep the returned vibration object callable.
 static Service returned_service;
@@ -156,7 +215,7 @@ int main(void) {
     for (int step = 1; step <= 10; step++) {
         value = (VibrationValue){step * 0.1f, 160, 0, 320};
         vibration_send(left, &value);
-        vibration_update(pad, true);
+        vibration_update(pad, true, 0);
     }
     double elapsed = mono_ms() - t0;
     assert(elapsed < 20.0);
@@ -165,9 +224,151 @@ int main(void) {
     vibration_pad_closed(pad);
     rumble_delay_ms = 0;
 
-    puts("vibration: HID packets, batching, motors, focus, disconnect, async rumble and reboot checks passed");
+    // DualSense haptics: the emulated motors stay at zero while the controller's own actuators play the rumble.
+    haptics = true;
+    vibration_send(3, &(VibrationValue){1, 160, 1, 320});
+    update_sync(pad, true);
+    assert(motor_low == 0 && motor_high == 0);
+    haptics = false;
+    now += 100;
+    update_sync(pad, true);
+    assert(motor_low == 65535 && motor_high == 65535);
+
+    // Adaptive triggers: only on a DualSense, only with the option on, and gone with the bow or the window's focus.
+    tension = TENSION_RIGHT;
+    g_settings.adaptive_triggers = true;
+    update_sync(pad, true); assert(effects == 0);
+    pad_type = SDL_GAMEPAD_TYPE_PS5;
+    g_settings.adaptive_triggers = false;
+    update_sync(pad, true); assert(effects == 0);
+    g_settings.adaptive_triggers = true;
+    update_sync(pad, true);
+    assert(effects == 1 && effect[0] == 0x0c && effect[10] == 0x21 && effect[21] == 0x05);
+    assert(effect[11] == 0xc0 && effect[12] == 0x03);  // zones 6-9
+    assert((effect[13] | effect[14] << 8 | effect[15] << 16 | effect[16] << 24) == (2 << 18 | 3 << 21 | 5 << 24 | 7 << 27));
+    now += 100; update_sync(pad, true); assert(effects == 1);
+    tension = TENSION_LEFT; update_sync(pad, true); assert(effects == 2 && effect[10] == 0x05 && effect[21] == 0x21);
+    update_sync(pad, false); assert(effects == 3 && effect[10] == 0x05 && effect[21] == 0x05);
+    // The lightbar: only with the option on, sent when its colour changes, SDL's blue again once off, and sent again to a
+    // controller connected later at the same address.
+    assert(leds == 0);
+    g_settings.dualsense_lightbar = true;
+    update_sync(pad, true); assert(leds == 1 && led == 0x0078C8);
+    life = 20; update_sync(pad, true); assert(leds == 2 && led == 0x00B428);
+    life = 19; update_sync(pad, true); assert(leds == 2);
+    life = 8; update_sync(pad, true); assert(leds == 3 && led == 0xDC9600);
+    life = 2; update_sync(pad, false); assert(leds == 3);
+    update_sync(pad, true); assert(leds == 4 && led == 0xDC1414);
+    vibration_pad_closed(pad);
+    update_sync(NULL, true);
+    update_sync(pad, true); assert(leds == 5 && led == 0xDC1414);
+    g_settings.dualsense_lightbar = false;
+    update_sync(pad, true); assert(leds == 6 && led == 0x000040);
+    now += 100; update_sync(pad, true); assert(leds == 6);
+    vibration_pad_closed(pad);
+
+    // DualSense speaker replug at the exact same SDL_Gamepad * address must resend HID 0x02 speaker routing.
+    tension = TENSION_NONE;
+    g_settings.adaptive_triggers = false;
+    fake_spk_on = true;
+    fake_spk_vol = 50;
+    unsigned base_effects = effects;
+    memset(effect, 0, sizeof effect);
+    update_sync(pad, true);
+    assert(effects == base_effects + 1);
+    assert((effect[0] & 0x02) == 0 && (effect[1] & 0x03) == 0);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
+    assert(spk_active_pad == pad);
+
+    // Disconnect and immediately replug reusing the exact same pointer (without an intervening NULL frame).
+    vibration_pad_closed(pad);
+    assert(spk_active_pad == NULL);
+    memset(effect, 0, sizeof effect);
+    update_sync(pad, true);
+    assert(effects == base_effects + 2);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
+    assert(spk_active_pad == pad);
+
+    // Disconnect -> NULL frame -> replug reusing the exact same pointer must also resend HID 0x02 routing.
+    vibration_pad_closed(pad);
+    update_sync(NULL, false);
+    memset(effect, 0, sizeof effect);
+    update_sync(pad, true);
+    assert(effects == base_effects + 3);
+    assert(effect[5] == dualsense_speaker_hw_volume(50) && effect[7] == 0x30 && effect[37] == 0x00);
+
+    // vibration_pad_closed() while a speaker-on effect is in flight must wait and leave spk_active_pad == NULL.
+    vibration_pad_closed(pad);
+    assert(spk_active_pad == NULL);
+    pthread_mutex_lock(&test_sync_lock);
+    block_rumble = true;
+    rumble_entered = false;
+    rumble_release = false;
+    pthread_mutex_unlock(&test_sync_lock);
+
+    fake_spk_on = true;
+    fake_spk_vol = 80;
+    unsigned before_inflight_close = effects;
+    vibration_update(pad, true, TENSION_NONE);
+    pthread_mutex_lock(&test_sync_lock);
+    while (!rumble_entered) pthread_cond_wait(&test_sync_cond, &test_sync_lock);
+    pthread_mutex_unlock(&test_sync_lock);
+
+    PadThreadArg close_arg = {.pad = pad, .started = false, .done = false};
+    pthread_t close_th;
+    assert(pthread_create(&close_th, NULL, pad_close_thread, &close_arg) == 0);
+    while (!atomic_load(&close_arg.started)) sleep_ms(1);
+    sleep_ms(15);
+    assert(!atomic_load(&close_arg.done));  // still waiting for inflight_pad == pad to finish
+
+    pthread_mutex_lock(&test_sync_lock);
+    block_rumble = false;
+    rumble_release = true;
+    pthread_cond_broadcast(&test_sync_cond);
+    pthread_mutex_unlock(&test_sync_lock);
+    pthread_join(close_th, NULL);
+    assert(atomic_load(&close_arg.done));
+    assert(effects == before_inflight_close + 1);
+    assert(spk_active_pad == NULL && inflight_pad == NULL);
+    // Subsequent speaker_off must not dereference or send HID to the already-closed pad.
+    vibration_speaker_off();
+    assert(effects == before_inflight_close + 1);
+
+    // vibration_speaker_off() while a speaker-on effect is in flight must wait for it to finish, then turn speaker off.
+    pthread_mutex_lock(&test_sync_lock);
+    block_rumble = true;
+    rumble_entered = false;
+    rumble_release = false;
+    pthread_mutex_unlock(&test_sync_lock);
+
+    fake_spk_on = true;
+    fake_spk_vol = 90;
+    unsigned before_inflight_off = effects;
+    vibration_update(pad, true, TENSION_NONE);
+    pthread_mutex_lock(&test_sync_lock);
+    while (!rumble_entered) pthread_cond_wait(&test_sync_cond, &test_sync_lock);
+    pthread_mutex_unlock(&test_sync_lock);
+
+    PadThreadArg off_arg = {.pad = NULL, .started = false, .done = false};
+    pthread_t off_th;
+    assert(pthread_create(&off_th, NULL, speaker_off_thread, &off_arg) == 0);
+    while (!atomic_load(&off_arg.started)) sleep_ms(1);
+    sleep_ms(15);
+    assert(!atomic_load(&off_arg.done));  // must wait for in-flight speaker-on before checking spk_active_pad
+
+    pthread_mutex_lock(&test_sync_lock);
+    block_rumble = false;
+    rumble_release = true;
+    pthread_cond_broadcast(&test_sync_cond);
+    pthread_mutex_unlock(&test_sync_lock);
+    pthread_join(off_th, NULL);
+    assert(atomic_load(&off_arg.done));
+    assert(effects == before_inflight_off + 2);
+    assert(effect[5] == 0x00 && effect[7] == 0x00 && effect[37] == 0x00);
+    assert(spk_active_pad == NULL && inflight_pad == NULL);
+    fake_spk_on = false;
+    vibration_pad_closed(pad);
+
+    puts("vibration: HID packets, batching, motors, focus, disconnect, async rumble, speaker replug/in-flight and reboot checks passed");
     return 0;
 }
-
-uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
-void rt_log_capped(void) {}

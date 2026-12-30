@@ -75,6 +75,35 @@ Same machine and method, three rounds:
 | Korok Forest | 187.3 | 197.8 | 197.4 |
 | Plateau | 239.4 | 239.8 | 239.6 |
 
+Retrained for 0.7.3 (2026-12-26, `073-next` bc92aeb5, same run, 11 boots, just under two hours with the waits): 437 of the
+runtime's 8,168 functions had changed since the profile above, `draw_`, `record` and `stage_set_prepare_in` among them.
+With this one the release build gives 2 out-of-date warnings (3 functions) and none of no data. Same machine, three
+interleaved rounds, now with the time of day held at noon, so these figures don't compare with the tables above (fps, the
+mean; in brackets the lowest and the highest visit):
+
+| Place | 0.7.2 official | bc92aeb5, profile above | bc92aeb5, this profile |
+| --- | ---: | ---: | ---: |
+| Kakariko | 176.3 (161-188) | 172.4 (164-180) | 182.8 (173-192) |
+| Hateno | 164.3 (159-169) | 148.3 (139-153) | 162.2 (158-167) |
+| Korok Forest | 156.2 (154-158) | 157.9 (156-159) | 157.5 (156-158) |
+| Plateau | 213.7 (213-214) | 212.6 (212-215) | 214.2 (213-217) |
+
+Retrained for 0.8.0 (2026-12-27, `080-next` 49cd49fd, same run, 11 boots): 207 of the runtime's 8,303 functions had
+changed since the profile above, `draw_` and `scene_post` among them, and with it that code measured 8% below 0.7.3 at
+Hateno. The new one alone left it about 4% below: clang had dropped the counts of `draw_` (the function declared in its
+body, "Limits"). With that declaration gone nothing is below 0.7.3. The counter that belonged to it, always 0, was taken
+out of the training's data by a script (`draw_`: 1288 counters -> 1287, the same hash); nothing was trained again for
+it. The release build gives 2 out-of-date warnings, for the 3 functions that write the profile in the instrumented build
+and are empty in this one. Same machine, all in one folder, four interleaved rounds (fps, the mean; in brackets the
+lowest and the highest visit):
+
+| Place | 0.7.3 official | This profile, before `draw_` was put right (two rounds) | This profile |
+| --- | ---: | ---: | ---: |
+| Kakariko | 187.3 (181-194) | 185.0 (182-191) | 190.8 (183-195) |
+| Hateno | 172.1 (164-177) | 165.4 (161-170) | 173.8 (166-182) |
+| Korok Forest (two rounds) | 189.8 (188-191) | - | 192.6 (190-195) |
+| Plateau (two rounds, at the 240 fps limit) | 239.6 (239-240) | - | 239.8 (240-240) |
+
 Earlier profiles, for comparison: the November 18 one (trained on `main` at b948239f with `perf_routes.py` over five
 routes, TAA) gave plateau +6.9% and castle +7.3% over the Alpha 6 one it replaced (PR #889, Fayberr's finding). The one
 before it (from `test` at 04aa642) measured on a 5700X3D + 3080 Ti against the plain build: with `PGO=use LTO=thin`
@@ -87,9 +116,25 @@ of an old and a new profile was worse than the new one alone: regenerate instead
   instrumentation profile format version" error: make a new one (below).
 - It goes stale as the runtime changes. A function that was edited since loses its data and is built as usual; everything else keeps working. Regenerating every so often keeps the gain. After a change to a hot function (anything in `runtime/nvn/vulkan/` that runs per
   draw), check the `PGO=use` build log for "profile data may be out of date" and retrain if it names more than a few functions.
+- That log gives a number, not names. `make check-hot-profile` names the functions that run for every draw and no longer
+  fit the profile, in a few seconds and without a build: run it before a change to one is merged. One branch more in
+  `draw_` took its profile away, and a nightly in the making measured 8 to 11% slower at Kakariko and Hateno. Put what is
+  new in a function of its own and call it without a condition. The ones from before are in `hot_profile_known.txt`.
 - The instrumented build must have the same function structure as the normal one: the profile is keyed by a hash of the
   control flow, so `#ifdef SW_PGO_GENERATE` must not add or remove branches or loops in a function that is also profiled
   (`present_locked` calls `pgo_frame()` unconditionally for this reason; both builds have the same statements).
+
+- No function may be declared inside another function's body (`extern uint64_t vk_frame_counter(void);` in the middle of
+  `draw_`). When it is defined in another file, clang (21.1.8 and 23.1.3 were tried) gives the declaration a counter that
+  nothing adds to, and with `PGO=use` reads it as the count of the function around it: that function is built as one that
+  never runs, and no warning says so. `draw_` lost 4% at Hateno that way. Include the header, or declare the function at
+  the top of the file; a variable declared in a body does no harm. `tools/check_local_decls.py` finds new ones, and every
+  build but a release runs it before it links. The ones from before are in `local_decls_known.txt`.
+- **Before the next full training:** move the declarations out of the 15 functions that run often (the first part of
+  `local_decls_known.txt`: `texture_info`, `scene_post`, `fg_draw`, `exec_list`...), and take the three out of
+  `hot_profile_known.txt`. Not sooner: moved alone, they lose their profile. Already measured with the counts put right
+  to match, four rounds against `draw_` alone (2026-12-28): Hateno 173.8 -> 176.2 fps with 5 of 8 pairs up, Kakariko
+  190.8 -> 190.8, so no gain was shown and it needs no measuring again.
 
 ## Making a new profile
 
@@ -134,10 +179,23 @@ uncapped, two starts each (with the profile made the same way on the base before
 all threads 48.9 -> 46.9 ms.
 
 Retrained on the same Deck for 0.7.2 (2026-12-20, `test` 007696b1), as one `tools/pgo/train.py --configs play` run
-with the window at 1280x800 (seven places, a boot each, about 7 minutes): the profile above had gone stale for 236 of
+with the window at 1280x800 (seven places, a boot each, about 7 minutes a boot): the profile above had gone stale for 236 of
 4,419 functions, this one 2. Against the profile above, same code, `SAVAGEWIND_HANDHELD=0` (no handheld frame cap),
 render scale 150, three interleaved rounds: Hyrule Castle 63.2 -> 63.5 fps, Kakariko 68.0 -> 68.8, Hateno 69.7 -> 69.2,
 Plateau 80.3 -> 79.8 (within the noise: at that scale the GPU sets the pace).
+
+Retrained the same way for 0.7.3 (2026-12-26, 7e0e96f6; seven boots of about 7 minutes, 48 in all): the profile above had
+gone stale for 261 of 5,176 functions and had no data for 20 files, this one 3 and 0. Against the profile above, same
+code, method and settings, three interleaved rounds (fps, the mean):
+
+| Place | Profile above | This profile |
+| --- | ---: | ---: |
+| Hyrule Castle | 61.6 | 63.2 |
+| Kakariko | 65.1 | 67.4 |
+| Hateno | 67.5 | 68.9 |
+| Plateau | 79.0 | 79.2 |
+
+The rounds of one place differ by up to 5.4 fps with the profile above and by up to 2.4 with this one.
 
 To make it again, inside the build container (which has `libclang-rt-21-dev` for the instrumented link):
 

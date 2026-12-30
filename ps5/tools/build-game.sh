@@ -86,6 +86,7 @@ LC_ALL=C tr -d '\r' < third_party/smaa/SMAA.hlsl | LC_ALL=C tr '\200-\377' '?' |
     sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/\\n"/' > "$gen/inc/smaa_hlsl.inc"
 # The game files' sizes and CRC-32s (tools/game_file_hashes.py: hashes only) as C bytes for runtime/game_file_check.c
 od -An -v -tx1 runtime/data/game_files_1.9.0.bin | sed -e 's/^ *//' -e 's/ *$//' -e '/^$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$/,/' > "$gen/inc/game_files_1.9.0.inc"
+od -An -v -tx1 runtime/data/game_names_1.9.0.bin | sed -e 's/^ *//' -e 's/ *$//' -e '/^$/d' -e 's/  */,0x/g' -e 's/^/0x/' -e 's/$/,/' > "$gen/inc/game_names_1.9.0.inc"
 # The shader caches' ids, as the Makefile computes them (TRANSLATOR_ID, SPIRV_ID): caches survive a rebuild
 translator_id=$(cat runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h | sha256sum | cut -c1-16)
 spirv_id=$(sha256sum < runtime/nvn/vulkan/spirv.c | cut -c1-16)
@@ -141,7 +142,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/ps5/heap_arenas.c runtime/ps5/dynamic_resolution.c runtime/ps5/control_memory.c \
     runtime/ps5/libc_aliases.S \
     build/ps5/game-gen/vk_globals.c \
-    runtime/assists.c runtime/color_grade.c runtime/console_core.c runtime/control.c runtime/control_cells.c \
+    runtime/assists.c runtime/audio_out.c runtime/champion_staged_recharge.c runtime/color_grade.c runtime/console_core.c runtime/control.c runtime/control_cells.c \
     runtime/control_fly.c runtime/control_game.c runtime/control_input.c runtime/control_mem.c runtime/control_prof.c \
     runtime/control_settings.c runtime/control_tp.c runtime/draw_distance.c runtime/memscan.c runtime/memscan_os.c \
     runtime/pc_cursor.c runtime/pc_gyro_scene.c \
@@ -149,7 +150,8 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/achievements_rewards.c runtime/achievements_sound.c runtime/achievements_synth.c runtime/achievements_watch.c \
     runtime/amiibo.c runtime/blood_moon.c runtime/bookmarks.c runtime/camera_stealth.c runtime/collectibles.c \
     runtime/collectibles_map.c runtime/collectibles_table.c runtime/colour_vision.c runtime/control_places.c \
-    runtime/discord_rpc.c runtime/dsu.c runtime/free_sprint.c runtime/game_flags.c runtime/game_place.c \
+    runtime/game_over.c runtime/gamefs.c runtime/light_colour.c runtime/map_pins.c runtime/map_strip.c runtime/prompt_text.c \
+    runtime/discord_rpc.c runtime/dsu.c runtime/free_sprint.c runtime/link_perks.c runtime/game_flags.c runtime/game_place.c \
     runtime/pinyin.c \
     runtime/improved_horse.c runtime/items.c runtime/ksync.c runtime/mods.c runtime/music_volume.c \
     runtime/place_display.c runtime/prof.c runtime/prof_sampler.c runtime/quick_drop.c runtime/quick_drop_action.c \
@@ -158,13 +160,14 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/ui_layout.c runtime/weather.c \
     runtime/achievements_autosave.c runtime/benchopt.c runtime/codemods.c runtime/equip_set.c runtime/event_flow.c \
     runtime/game_file_check.c runtime/korok_sensor.c runtime/map_stamps.c runtime/texture_retry.c \
-    runtime/tilinkbeats.c runtime/tilinkbeats_cycle.c runtime/tilinkbeats_fm.c runtime/tilinkbeats_media.c \
+    runtime/tilinkbeats.c runtime/tilinkbeats_cycle.c runtime/tilinkbeats_files.c runtime/tilinkbeats_fm.c runtime/tilinkbeats_media.c \
     runtime/benchmark_ps5.c runtime/dispatch.c runtime/fnprof.c runtime/frametime.c runtime/ipc.c runtime/kernel.c \
     runtime/loader.c runtime/imageload.c \
-    runtime/platform/paths_ps5.c runtime/settings.c runtime/language.c runtime/sampler.c runtime/storage_ps5.c \
+    runtime/platform/paths_ps5.c runtime/settings.c runtime/language.c runtime/arabic.cpp runtime/sampler.c runtime/storage_ps5.c \
     runtime/romfs_build.c runtime/romfs_image.c ps5/storagebroker/client.c ps5/storagebroker/startup.c \
     runtime/hle/heaps.c runtime/hle/setjmp.c runtime/hle/pl.c runtime/hle/yaz0.c runtime/hle/vibration.c runtime/hle/vi.c \
     runtime/hle/nvn_boot.c runtime/hle/framepace.c runtime/hle/motion.c runtime/hle/swkbd.c \
+    runtime/hle/dualsense_haptics.c runtime/hle/dualsense_speaker.c \
     runtime/hle/input.c runtime/hle/bindings.c runtime/hle/wheel_zoom.c runtime/hle/movie.c \
     runtime/hle/freecam.c runtime/hle/photo.c \
     runtime/ui/game_options.mm runtime/ui/i18n.mm runtime/ps5/video_page.cpp runtime/ps5/perf_overlay.cpp runtime/nvn/glyphs.c runtime/nvn/player_font.c runtime/nvn/sharp_ui.c \
@@ -179,10 +182,10 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/nvn/vulkan/hdr.c runtime/nvn/vulkan/hdr_psycho.c runtime/nvn/vulkan/raytrace.c runtime/nvn/vulkan/reflex.c runtime/nvn/vulkan/rt_spike.c \
     runtime/nvn/vulkan/textrack.c runtime/nvn/vulkan/xess.cpp \
     runtime/nvn/vulkan/shaders.c runtime/nvn/vulkan/spirv.c runtime/nvn/vulkan/precompile.c \
-    runtime/nvn/vulkan/rprof.c runtime/nvn/vulkan/vram.c \
+    runtime/nvn/vulkan/rprof.c runtime/nvn/vulkan/vram.c runtime/nvn/vulkan/actor_draws.c runtime/nvn/vulkan/tex_async.c \
     runtime/nvn/vulkan/record.c runtime/nvn/vulkan/vma.cpp runtime/nvn/vulkan/mvec.c runtime/nvn/vulkan/fsr3.cpp runtime/nvn/vulkan/ffx_shaders.cpp runtime/nvn/vulkan/fsr_passes.cpp \
     runtime/nvn/vulkan/mihawk.cpp "${mh_sources[@]}" "${ffx_sources[@]}" \
-    runtime/services/acc.c runtime/services/am.c runtime/services/archive.c runtime/services/audio.c \
+    runtime/services/acc.c runtime/services/actor_patch.c runtime/services/am.c runtime/services/archive.c runtime/services/armor_look.c runtime/services/audio.c \
     runtime/services/fs.c runtime/services/formats.c runtime/services/hid_set.c runtime/services/nfp.c \
     runtime/services/misc.c runtime/services/native_save_history.c runtime/services/save_convert.c runtime/services/time.c \
     runtime/services/test_warp.c runtime/update_crypto.c | tee /dev/stderr | tail -n 1)

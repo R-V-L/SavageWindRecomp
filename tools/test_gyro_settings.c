@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "../runtime/settings.c"
 #include "../runtime/hle/bindings.c"
+#include "../runtime/light_colour.c"
 GameSites g_site;  // (no game: bindings.c finds no HUD prompt)
 const char *rt_data_root(void) { return ""; }
 
@@ -35,6 +36,3 @@ int main(int argc, char **argv) {
     settings_save();
     printf("PASS: load keyboard=%s drag=%s, toggle and save for next boot\n", argv[2], argv[3]);
 }
-
-uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
-void rt_log_capped(void) {}

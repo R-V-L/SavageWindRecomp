@@ -31,7 +31,6 @@
 #include "i18n.h"
 #include "launch_flags_ui.h"
 #include "file_size_cache.h"
-#include "../version.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
@@ -52,6 +51,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
+#include <zlib.h>
 #include "nup.h"
 #include "platform.h"
 #include "paths.h"
@@ -67,7 +67,13 @@ extern "C" bool gamelib_damaged(const char *game_dir);
 #include "dlss_fetch.h"
 #include "xess_fetch.h"
 #include "cli.h"
+#include "gamefs.h"
+#include "nup_mount.h"
+#include "nup_convert.h"
+#include "services/save_convert.h"
+#include "services/save_profiles.h"
 #include "romfs_build.h"
+#include "copy_update.h"
 #include "romfs_image.h"
 #include "problem_report.h"
 #include "post_update.h"
@@ -91,6 +97,9 @@ void *ui_metal_device(void);
 #else
 // runtime/nvn/vulkan: window frames and ImGui plumbing
 bool vk_frame_begin(const float clear[4]);
+void ui_window_init_hidden(void);
+void ui_window_show(void);
+void ui_window_show_before_picture(void);
 void vk_frame_end(const char *shot_path);
 void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
@@ -125,7 +134,15 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 }
 #endif
 
-// The version this build is (runtime/version.h; also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
+// The version this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read it).
+#define SAVAGEWIND_VERSION "0.7.3-beta.1"
+// A nightly build (Makefile NIGHTLY, .github/workflows/nightly.yml): this version plus the build's UTC time,
+// "0.7.0-beta.1-nightly.202611281530". Everything that names this build uses SW_VERSION.
+#ifdef SW_NIGHTLY
+#define SW_VERSION SAVAGEWIND_VERSION "-nightly." SW_NIGHTLY
+#else
+#define SW_VERSION SAVAGEWIND_VERSION
+#endif
 extern "C" const char *rt_version(void) { return SW_VERSION; }  // (the title screen's version line: fs.c)
 
 // ------------------------------------------------------------------ game files
@@ -202,33 +219,26 @@ static std::string trv(const std::string &key) {
 
 // Files under dir; the count stops at `enough` (a whole RomFS has tens of thousands: no need to walk them all)
 static unsigned count_files(const std::string &dir, unsigned enough, unsigned n = 0) {
-    DIR *d = opendir(dir.c_str());
-    if (!d) return n;
-    while (n < enough) {
-        struct dirent *e = readdir(d);
-        if (!e) break;
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        std::string p = dir + "/" + e->d_name;
-        if (is_dir(p)) n = count_files(p, enough, n);
-        else n++;
-    }
-    closedir(d);
-    return n;
+    struct Count { const std::string &dir; unsigned enough, n; } c = {dir, enough, n};
+    gf_list(dir.c_str(), [](void *ctx, const char *name, bool folder, uint64_t) {
+        Count *k = (Count *)ctx;
+        if (k->n >= k->enough) return false;
+        if (folder) k->n = count_files(k->dir + "/" + name, k->enough, k->n);
+        else k->n++;
+        return true;
+    }, &c);
+    return c.n;
 }
 
 // Files under dir and their sizes added up, added to *files and *bytes
 static void tally_files(const std::string &dir, unsigned *files, unsigned long long *bytes) {
-    DIR *d = opendir(dir.c_str());
-    if (!d) return;
-    while (struct dirent *e = readdir(d)) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        std::string p = dir + "/" + e->d_name;
-        struct stat st;
-        if (stat(p.c_str(), &st)) continue;
-        if (S_ISDIR(st.st_mode)) tally_files(p, files, bytes);
-        else ++*files, *bytes += (unsigned long long)st.st_size;
-    }
-    closedir(d);
+    struct Tally { const std::string &dir; unsigned *files; unsigned long long *bytes; } t = {dir, files, bytes};
+    gf_list(dir.c_str(), [](void *ctx, const char *name, bool folder, uint64_t size) {
+        Tally *k = (Tally *)ctx;
+        if (folder) tally_files(k->dir + "/" + name, k->files, k->bytes);
+        else ++*k->files, *k->bytes += (unsigned long long)size;
+        return true;
+    }, &t);
 }
 
 // The cutscene videos: all 30 in Movie/. A RomFS without that folder (left out when it was extracted, or lost copying
@@ -243,9 +253,10 @@ static bool movies_complete(const std::string &romfs) { return count_files(romfs
 // (sums false: the files' total size is left to copy_source_intact, which names the files that are wrong)
 static std::string check_romfs(const std::string &romfs, const GameVersion &v, bool sums = true) {
     char found[64] = "";
-    if (FILE *f = fopen((romfs + "/System/Version.txt").c_str(), "rb")) {
-        size_t n = fread(found, 1, sizeof found - 1, f);
-        fclose(f);
+    if (GfFile *f = gf_open((romfs + "/System/Version.txt").c_str())) {
+        int64_t got = gf_pread(f, found, sizeof found - 1, 0);
+        size_t n = got > 0 ? (size_t)got : 0;
+        gf_close(f);
         found[n] = 0;
         char *a = found, *b = found + n;  // (trimmed: a byte order mark, spaces, line ends)
         if (!strncmp(a, "\xEF\xBB\xBF", 3)) a += 3;
@@ -276,6 +287,9 @@ static std::string check_romfs(const std::string &romfs, const GameVersion &v, b
 
 // The copied game files alone ("" = there), without the game code built from them.
 static const char *const PLACE_MISSING = "The game files' folder can't be found";
+static const char *const NUP_GONE = "The NUP file isn't where it was";
+static const char *const NUP_OTHER = "The NUP file has changed";
+static const char *const NUP_BAD = "The NUP file is damaged";
 static std::string check_copied_files(const std::string &root) {
     if (rt_game_place_missing(root.c_str())) return PLACE_MISSING;  // (a disk that isn't connected: not "no game files")
     if (!file_exists(root + "/exefs/main")) return "No game files";
@@ -286,7 +300,13 @@ static std::string check_copied_files(const std::string &root) {
         if (v) g_files_version = v->name;
         return v ? NOT_SUPPORTED_YET : NOT_SUPPORTED;
     }
-    if (!is_dir(root + "/romfs")) return "Game data missing";
+    switch (nup_mount(root.c_str())) {  // (the rest may be in the player's .nup)
+    case NUP_MOUNT_MISSING: return NUP_GONE;
+    case NUP_MOUNT_CHANGED: return NUP_OTHER;
+    case NUP_MOUNT_BAD: return NUP_BAD;
+    default: break;
+    }
+    if (!gf_is_dir((root + "/romfs").c_str())) return "Game data missing";
     if (!movies_complete(root + "/romfs")) return "Game files incomplete";
     return "";
 }
@@ -368,6 +388,18 @@ static void set_place_missing_failure(void) {
                "somewhere else, choose the folder with your copy of the game and another place for the game files."));
 }
 
+// (the .nup the game is played from: runtime/nup_mount.h)
+static void set_nup_status_failure(const std::string &st) {
+    set_job(st, true, plain_text(nup_mount_path()) + "\n\n" + tr(st == NUP_GONE
+        ? "Savage Wind plays the game straight from that file. If it is on a disk that isn't connected, connect it and start "
+          "Savage Wind again. If you moved or renamed it, choose it again and set up: it takes a moment, nothing is built again."
+        : st == NUP_OTHER
+        ? "Another file has taken its place, and Savage Wind plays only from the one it checked. Choose the NUP file to use and "
+          "set up the game files again."
+        : "It can't be read whole: a copy of it that didn't finish, or a disk with errors. Copy it again, or make "
+          "it again from your own dump."));
+}
+
 // Setup failures: a short headline and what to do next (also SAVAGEWIND_LAUNCHER_SHOT=<f>:fail<1-9>, screenshots)
 enum {
     FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_NOT_SUPPORTED,
@@ -420,6 +452,8 @@ static void explain_status(const std::string &st) {
         set_dlc_merged_failure();
     else if (st == PLACE_MISSING)
         set_place_missing_failure();
+    else if (st == NUP_GONE || st == NUP_OTHER || st == NUP_BAD)
+        set_nup_status_failure(st);
     else if (st == "Game code built for another version")
         set_job("The game code was built for another version of Savage Wind", true,
                 "Savage Wind was updated: choose Set up game files to build the game code again from your copy of the "
@@ -527,6 +561,8 @@ static void set_build_failure(const char *why) {
         head = "This PC ran out of memory", hint = "Building the game code needs a lot of RAM. Close your browser and other programs and choose Set up game files.";
     else if (said(low, {"missing from this copy", "didn't start"}))
         head = "A part of Savage Wind is missing", hint = "The compiler or the code generator (the zig and swgen folders) is missing or was blocked. An antivirus is the usual cause: add this folder as an exclusion, then get the release again.";
+    else if (said(low, {"of different versions"}))
+        head = "Savage Wind's files don't match", hint = "Some files in this folder are from another version. This usually happens when an update was extracted while Savage Wind was running. Close it, extract the whole release again over this folder, then choose Set up game files.";
     else if (said(low, {"access is denied", "accessdenied", "permission denied", "being used by another"}))
         head = "A file was blocked", hint = "Windows or an antivirus blocked a file while building. Add this folder as an exclusion in your antivirus and choose Set up game files.";
     else if (said(low, {"code modules can't be loaded"}))
@@ -597,20 +633,22 @@ static bool make_root(const std::string &root) {
 // The copied game files against a clean dump's sizes and CRC-32s (runtime/game_file_check.h), once per setup, before the
 // game code is built from them: a damaged copy stops here, naming the file, instead of crashing the game later (#1536).
 // Mods never go into these files (the Mods tab, SWMM+ and the HD packs are applied in memory), so only the player's own
-// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have.
+// copy is checked; a mod copied into romfs/ (a Cemu habit) is named as a file the game doesn't have. Files there with a
+// name the game doesn't have, such as what the base game had and the update dropped, are left out and don't stop it (gfc_unused, #1847).
+static bool leave_out(void *version, const char *rel) { return gfc_unused((const char *)version, rel); }
 static void check_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
 // (path: the file, or the folder and how many of its files)
 // Every file with a problem, by kind: the message names them all, not one per setup (#1699)
 struct BadFiles {
-    std::vector<std::string> extra, damaged;
+    std::vector<std::string> extra, damaged, different;  // (different: gfc_media, which alone doesn't stop the setup)
     static void add(void *ctx, GfcResult what, const char *rel) {
         BadFiles *b = (BadFiles *)ctx;
         if (what == GFC_EXTRA) b->extra.push_back(plain_text(rel));
         else if (what == GFC_DAMAGED) b->damaged.push_back(plain_text(rel));
+        else if (what == GFC_DIFFERENT) b->different.push_back(plain_text(rel));
     }
 };
-static std::string file_list(const std::vector<std::string> &files) {
-    const size_t SHOWN = 20;
+static std::string file_list(const std::vector<std::string> &files, const size_t SHOWN = 20) {
     std::string list;
     for (size_t i = 0; i < files.size() && i < SHOWN; i++) list += files[i] + "\n";
     if (files.size() > SHOWN) {
@@ -641,6 +679,18 @@ static void file_problem(const std::vector<std::string> &files, bool extra, std:
                             "files again from your dump (or dump the game again), then choose Set up game files. Mods go in the Mods "
                             "tab, never into the game files.");
 }
+// The videos and songs with other contents (gfc_media): told once the game files are ready (different_note), and to go on
+static std::vector<std::string> g_different;  // (the last check's: the setup's thread, then the page's)
+static bool g_different_due;                  // (to be shown; guarded by g_lock)
+static std::string different_text(size_t shown) {
+    return std::string(tr("These videos or songs aren't the ones Savage Wind knows:")) + "\n" + file_list(g_different, shown) +
+           tr("You can play: only that scene may look wrong, or that song sound wrong.");
+}
+static unsigned different_crc(void) {  // (settings.different_files)
+    uLong crc = crc32(0, NULL, 0);
+    for (auto &f : g_different) crc = crc32(crc, (const Bytef *)f.c_str(), (uInt)f.size() + 1);
+    return g_different.empty() ? 0 : (unsigned)crc | 1;
+}
 static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad) {
     if (r == GFC_DAMAGED && bad.damaged.empty()) bad.damaged.push_back(path);  // (a NUP file's: one path)
     if (r == GFC_EXTRA && bad.extra.empty()) bad.extra.push_back(path);
@@ -653,6 +703,8 @@ static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad)
             if (head.empty()) head = h, hint = t;
             else hint += "\n\n" + h + "\n" + t;
         }
+        if (!bad.different.empty())
+            hint += std::string("\n\n") + tr("These videos or songs differ too, but they don't stop the setup:") + "\n" + file_list(bad.different);
         set_job(head, true, hint);
         return;
     }
@@ -664,16 +716,20 @@ static void set_file_failure(GfcResult r, const std::string &path, BadFiles bad)
         : "The disk or an antivirus kept it from being read. Check the disk, add this folder as an exclusion in your "
           "antivirus, and choose Set up game files."));
 }
+static bool files_intact(const std::string &root, const char *version, bool dlc);
 static bool game_files_intact(void) {
     std::string id;
     const GameVersion *v = nso_build_id(g_root + "/exefs/main", &id) ? main_version(id) : NULL;
     if (!v) return true;  // (check_copied_files says what is wrong with exefs/main)
+    return files_intact(g_root, v->name, rt_dlc_check(g_root.c_str()).state == RT_DLC_READY);
+}
+static bool files_intact(const std::string &root, const char *version, bool dlc) {
     set_job("Checking every game file...");
     g_done = 0, g_total = 0;
     char path[600] = "";
-    bool dlc = rt_dlc_check(g_root.c_str()).state == RT_DLC_READY;
     BadFiles bad;
-    GfcResult r = gfc_check(g_root.c_str(), v->name, dlc, check_progress, path, sizeof path, BadFiles::add, &bad);
+    GfcResult r = gfc_check(root.c_str(), version, dlc, check_progress, path, sizeof path, BadFiles::add, &bad);
+    g_different = bad.different;
     if (r == GFC_OK || r == GFC_NO_TABLE) return true;
     set_file_failure(r, plain_text(path), bad);
     return false;
@@ -695,13 +751,13 @@ static bool copy_source_intact(const std::string &romfs, const GameVersion &v) {
 }
 
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so)
-static bool build_game_code(void) {
+static bool build_game_code(bool checked = false) {  // (checked: every file was, just now)
     if (rt_romfs_dlc_merged((g_root + "/romfs").c_str())) {
         fprintf(stderr, "[launcher] game code not built: the DLC is merged into romfs\n");
         set_dlc_merged_failure();
         return false;
     }
-    if (!game_files_intact()) return false;
+    if (!checked && !game_files_intact()) return false;
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
     GameBuildOpts o = {build_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1};
     char why[800] = "";
@@ -773,16 +829,10 @@ static std::atomic<bool> g_stay_on_setup{false}, g_dlc_checking{false};
 // NVIDIA's libraries for Video > Upscaler and Video > Frame generation's NVIDIA DLSS, downloaded from NVIDIA's own
 // repository after a setup when its option is on (the setup page's DOWNLOAD NVIDIA DLSS, settings.dlss_download), or
 // on their own from the game files page. Not needed to play: a failed download leaves DLSS greyed out, nothing else.
-#if defined(__linux__) && defined(__x86_64__)
-static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler, on NVIDIA RTX graphics cards: downloads "
-                                   "NVIDIA's DLSS library (59 MB) from NVIDIA's own repository on GitHub. It is "
-                                   "NVIDIA's, under NVIDIA's licence, and not part of Savage Wind.";
-#else
 static const char k_dlss_text[] = "For NVIDIA DLSS in Video > Upscaler and Video > Frame generation, on NVIDIA RTX "
                                    "graphics cards: downloads NVIDIA's DLSS libraries (66 MB) from NVIDIA's own "
                                    "repository on GitHub. They are NVIDIA's, under NVIDIA's licence, and not part of "
                                    "Savage Wind.";
-#endif
 static std::atomic<bool> g_dlss_fetching{false};
 static std::atomic<float> g_dlss_frac{0};
 static void dlss_progress(uint64_t done, uint64_t total) { g_dlss_frac = total ? (float)((double)done / (double)total) : 0; }
@@ -1028,22 +1078,30 @@ static unsigned long long dlc_bytes(const std::vector<std::string> &dlc) {
     return n;
 }
 
-// Copies the DLCs' RomFS folders in place of the ones set up before (the game reads each from its folder, as its
-// own romfs/). false: failed (the DLC set up so far is removed again)
-static bool setup_dlc(std::vector<std::string> dlc) {
+// The DLCs' folders in the order they go into aoc1, aoc2...: the one with the data first
+static std::vector<std::string> dlc_order(const std::vector<std::string> &dlc) {
     std::vector<std::pair<unsigned, std::string>> by_files;
     for (auto &d : dlc) by_files.push_back({count_files(d, ~0u), d});
     std::stable_sort(by_files.begin(), by_files.end(), [](auto &a, auto &b) { return a.first > b.first; });
+    std::vector<std::string> out;
+    for (auto &d : by_files) out.push_back(d.second);
+    return out;
+}
+
+// Copies the DLCs' RomFS folders in place of the ones set up before (the game reads each from its folder, as its
+// own romfs/). false: failed (the DLC set up so far is removed again)
+static bool setup_dlc(std::vector<std::string> dlc) {
+    dlc = dlc_order(dlc);
     remove_dlc(g_root);
-    for (size_t i = 0; i < by_files.size() && (int)i < DLC_MAX; i++) {
-        const std::string &d = by_files[i].second, n = aoc_name(AOC_DIR, (int)i + 1);
+    for (size_t i = 0; i < dlc.size() && (int)i < DLC_MAX; i++) {
+        const std::string &d = dlc[i], n = aoc_name(AOC_DIR, (int)i + 1);
         std::string to = g_root + "/" + n;
         if (file_exists(to) || rt_is_link(to.c_str())) {  // (still there: a link, left alone - never copied into)
             fprintf(stderr, "[launcher] DLC: %s/%s is in the way (a link?)\n", g_root.c_str(), n.c_str());
             remove_dlc(g_root);
             return false;
         }
-        fprintf(stderr, "[launcher] DLC %zu: %s (%u files, version \"%s\")\n", i + 1, d.c_str(), by_files[i].first,
+        fprintf(stderr, "[launcher] DLC %zu: %s (%u files, version \"%s\")\n", i + 1, d.c_str(), count_files(d, ~0u),
                 aoc_version(d).c_str());
         if (!romfs_copy_tree(d.c_str(), (g_root + "/" + n).c_str(), setup_progress)) { remove_dlc(g_root); return false; }
     }
@@ -1086,20 +1144,110 @@ static bool setup_one_dlc(const std::string &d) {
     return true;
 }
 
-// ---- a NUP file instead of a folder (runtime/nup.h)
-// Nightly builds only until version 0.7.3, which plays the game straight from the NUP file, without a second copy on the
-// disk: a stable build (Makefile NIGHTLY unset) greys the choice out and says so, and takes the extracted folders alone.
-#ifdef SW_NIGHTLY
-static const bool k_nup_setup = true;
-#else
-static const bool k_nup_setup = false;
-#endif
-static void set_nup_later(void) {
-    set_job("NUP files come in version 0.7.3", true,
-            "Savage Wind can already read them, but playing the game straight from a NUP file, without a second copy on "
-            "the disk, needs more work. Until then, choose the folder with the extracted game files (exefs and romfs).");
+// The copy of the last time brought up to date in place (runtime/copy_update.h), for --prepare: a launcher that calls it at
+// each update hands the same folder each time (#1971). checked: every file of the copy was found right. false: a fresh
+// copy is needed - another version of the game, a copy that isn't a plain folder of ours, or it failed (held: at that file,
+// which a program has open).
+static bool g_update_copy;  // (set by launcher_prepare)
+struct CopyWant { const char *version; int dlc; CopyUpdate *u; };  // (dlc: ready to be checked by the table; -1: not looked at yet)
+static bool update_copy(const std::string &exefs, const std::string &romfs, std::vector<std::string> dlc, const char *version, bool *checked, std::string *held) {
+    *checked = false;
+    std::string main = g_root + "/exefs/main", id;
+    unsigned counts[3];
+    if (!version || !gfc_table_info(version, counts) || !is_dir(g_root + "/romfs") ||
+        file_exists(g_root + "/" NUP_RECORD) || file_exists(g_root + "/romfs.bin")) return false;
+    if (file_exists(main)) {  // (none: an update that was stopped; it goes on)
+        const GameVersion *v = nso_build_id(main, &id) ? main_version(id) : NULL;
+        if (!v || strcmp(v->name, version)) return false;
+    }
+    std::vector<std::string> names;
+    for (int i = 1; i <= DLC_MAX; i++) {
+        if (file_exists(g_root + "/" + aoc_name(AOC_IMAGE, i))) return false;
+        names.push_back(aoc_name(AOC_DIR, i));
+    }
+    dlc = dlc_order(dlc);
+    for (auto &d : dlc) if (path_inside(d, g_root)) return false;
+    std::vector<CopyPart> parts = {{"exefs", exefs.c_str(), NULL, NULL}, {"romfs", romfs.c_str(), leave_out, (void *)version}};  // i18n-skip
+    for (size_t i = 0; i < names.size(); i++) parts.push_back({names[i].c_str(), i < dlc.size() ? dlc[i].c_str() : NULL, NULL, NULL});
+    const bool all_linked = rt_is_link(g_root.c_str());
+    for (auto &p : parts) p.keep = all_linked || rt_is_link((g_root + "/" + p.name).c_str());
+    CopyWant want = {version, -1, NULL};
+    CopyUpdateJob job = {};
+    job.root = g_root.c_str(), job.parts = parts.data(), job.nparts = (int)parts.size(), job.last = "exefs/main";
+    job.changing = [](void *) {  // (as before a fresh copy: the game code is built again after the full check)
+        const char *code = rt_game_code_dir(g_root.c_str());
+        if (rt_is_link(g_root.c_str())) return true;  // (nothing is changed behind it; its game code is made again all the same)
+        set_job("Copying the game files...");
+        return rt_remove_game_file(code, GAMELIB_NAME) && rt_remove_game_file(code, GAMELIB_NAME ".id");
+    };
+    job.known = [](void *ctx, const char *rel) {
+        CopyWant *w = (CopyWant *)ctx;
+        unsigned at;
+        uint32_t size;
+        if (w->dlc < 0) w->dlc = rt_dlc_check(g_root.c_str()).state == RT_DLC_READY;
+        return !strncmp(rel, "romfs/", 6) ? gfc_entry(w->version, 1, rel + 6, &at, &size)
+             : w->dlc > 0 && !strncmp(rel, "aoc1/", 5) && gfc_entry(w->version, 2, rel + 5, &at, &size);
+    };
+    job.check = [](void *ctx, CopyUpdate *u) {
+        CopyWant *w = (CopyWant *)ctx;
+        w->u = u;
+        set_job("Checking every game file...");
+        g_done = 0, g_total = 0;
+        g_different.clear();
+        char path[600] = "";
+        return gfc_check(g_root.c_str(), w->version, rt_dlc_check(g_root.c_str()).state == RT_DLC_READY, check_progress, path, sizeof path,
+                         [](void *c, GfcResult what, const char *rel) {
+                             if (what == GFC_DIFFERENT) g_different.push_back(plain_text(rel));
+                             copy_update_wrong(((CopyWant *)c)->u, rel, what == GFC_DIFFERENT);
+                         }, w) == GFC_OK;
+    };
+    job.progress = check_progress;
+    job.ctx = &want;
+    CopyUpdateResult r;
+    bool ok = copy_update(&job, &r);
+    fprintf(stderr, "[launcher] the copy of the game files there is: %u files, %u copied (%llu MB), %u deleted%s\n", r.files, r.copied,
+            (unsigned long long)(r.bytes >> 20), r.deleted, !ok ? "; a fresh copy is needed" : r.checked ? ", all of them checked" : "");
+    for (int i = (int)dlc.size() + 1; ok && i <= DLC_MAX; i++) rt_remove_game_file(g_root.c_str(), names[i - 1].c_str());  // (empty folders)
+    *checked = r.checked;
+    if (!ok) *held = r.held;
+    return ok;
 }
 
+// The game files' folder, or one of those in it, is a link the player made: the names behind it can be their only ones,
+// so nothing there is replaced or deleted (SW 0.7.3 put new files in the place of theirs). It works as long as nothing has
+// to change: the game plays from it, and a set up from the same files goes through.
+static bool player_link(bool dlc_only = false) {
+    char path[1200], to[1200];
+    return rt_player_link(g_root.c_str(), dlc_only, path, sizeof path, to, sizeof to);
+}
+static bool refuse_player_link(bool dlc_only = false) {
+    char path[1200], to[1200];
+    if (!rt_player_link(g_root.c_str(), dlc_only, path, sizeof path, to, sizeof to)) return false;
+    fprintf(stderr, "[launcher] %s is a link to %s: nothing was changed there\n", path, to);
+    set_job("The game files' folder is a link", true, plain_text(path) + "\n" + plain_text(to) + "\n\n" +
+            tr("It leads to a folder that isn't Savage Wind's, so nothing in it was changed. Choose another place for the game "
+               "files, or remove the link and set them up again."));
+    return true;
+}
+// DLC chosen on its own, with such a link: is the one there the same already? (Read whole and compared.)
+static bool dlc_is_there(std::vector<std::string> dlc) {
+    dlc = dlc_order(dlc);
+    std::vector<std::string> names;
+    std::vector<CopyPart> parts;
+    for (size_t i = 0; i < dlc.size() && (int)i < DLC_MAX; i++)
+        names.push_back(aoc_name(AOC_DIR, dlc.size() == 1 && count_files(dlc[0], 2) <= 1 ? 2 : (int)i + 1));
+    for (size_t i = 0; i < names.size(); i++) parts.push_back({names[i].c_str(), dlc[i].c_str(), NULL, NULL, true});
+    CopyUpdateJob job = {};
+    job.root = g_root.c_str(), job.parts = parts.data(), job.nparts = (int)parts.size(), job.last = "";
+    job.changing = [](void *) { return true; };
+    job.known = [](void *, const char *) { return false; };
+    job.check = [](void *, CopyUpdate *) { return true; };
+    job.progress = check_progress;
+    CopyUpdateResult r;
+    return copy_update(&job, &r);
+}
+
+// ---- a NUP file instead of a folder (runtime/nup.h)
 static bool is_nup(const std::string &p) {
     if (p.size() < 5) return false;
     std::string ext = p.substr(p.size() - 4);
@@ -1126,6 +1274,43 @@ static std::vector<std::string> nup_set(const std::string &file) {
     if (more.size() > 7) more.resize(7);
     out.insert(out.end(), more.begin(), more.end());
     return out;
+}
+
+// A game file that can't be replaced because a program has it open: it stays as it was
+static void set_held_failure(const std::string &path) {
+    set_job("A game file is in use", true, plain_text(path) + "\n\n" +
+            tr("Another program has this file open. Close that program, then choose Set up game files again. If you don't know "
+               "which one it is, restart the PC first."));
+}
+static void set_copy_failure(void) {
+    if (*romfs_copy_held()) set_held_failure(romfs_copy_held());
+    else set_failure(FAIL_COPY);
+}
+// Before anything of the copy there is deleted: is a file in it open in a program? Windows won't delete that one, and the
+// copy was left half gone
+static bool copy_can_go(const std::string &root, bool dlc_only) {
+    for (const char *d : {"exefs", "romfs", "aoc1", "aoc2"}) {  // i18n-skip
+        std::string p = root + "/" + d;
+        char held[1200];
+        if ((dlc_only && *d != 'a') || rt_is_link(p.c_str()) || !gf_held(p.c_str(), held, sizeof held)) continue;
+        fprintf(stderr, "[launcher] a program has %s open: nothing was changed\n", held);
+        set_held_failure(held);
+        return false;
+    }
+    return true;
+}
+// Once the older copy is deleted: a link left there is the player's own, and the files behind it are too
+static bool copy_no_link(const std::string &root) {
+    for (const char *d : {"exefs", "romfs"}) {  // i18n-skip  (the DLC's: setup_dlc)
+        std::string p = root + "/" + d;
+        if (!rt_is_link(p.c_str())) continue;
+        fprintf(stderr, "[launcher] %s is a link: nothing is written through it\n", p.c_str());
+        set_job("That place can't be used for the game files", true, plain_text(p) + "\n\n" +
+                tr("Savage Wind couldn't make its folder there, or a folder with that name that isn't its own is in "
+                   "the way. Choose another place for the game files."));
+        return false;
+    }
+    return true;
 }
 
 static void set_nup_failure(NupResult r, const char *found) {
@@ -1173,6 +1358,7 @@ static void set_nup_failure(NupResult r, const char *found) {
         return;
     }
     case NUP_WRITE: set_failure(FAIL_COPY); return;
+    case NUP_HELD: set_held_failure(g_root + "/" + found); return;
     default:
         set_job("The NUP file is damaged", true, what + "\n\n" +
                 tr("It can't be read whole: a copy of it that didn't finish, or a disk with errors. Copy it again, or make "
@@ -1180,6 +1366,16 @@ static void set_nup_failure(NupResult r, const char *found) {
         return;
     }
 }
+
+// The .nup the game is played from has the DLC: another copy of it has nothing to add
+static bool dlc_in_nup(void) { return nup_mount(g_root.c_str()) == NUP_MOUNT_OK && gf_mounted((g_root + "/aoc1").c_str()); }
+// Only the .nup is wrong (not there, or another one): the ExeFS beside nup.txt is the game's
+static bool nup_lost(void) {
+    std::string st = check_copied_files(g_root);
+    return st == NUP_GONE || st == NUP_OTHER || nup_mount_fallback(NULL, 0) != NUP_MOUNT_NONE;  // (or played from the extracted copy beside it)
+}
+#define NUP_CHECK "nup-check"
+static bool folder_kept(void);
 
 static void *extract_thread(void *) {
     std::string src, dest;
@@ -1190,17 +1386,30 @@ static void *extract_thread(void *) {
     // Another place for the game files (#1687's idea): the new copy is made, checked and its game code built before the
     // old one goes. With no folder chosen to set up from, it is made from the old one: a move.
     const std::string old_root = g_root;
+    const bool by_player = !src.empty();
+    g_different.clear();
     bool moving = !dest.empty() && dest != old_root, moved = false, from_old = false;
     bool old_good = moving && check_copied_files(old_root).empty();
     if (moving && src.empty() && old_good) src = old_root, from_old = true;
+    const bool two = from_old && folder_kept();  // (played from a .nup, the extracted copy kept: which one is to be moved?)
+    char recorded[NUP_RECORD_MAX][1100];  // (moving what is played from a .nup: that stays where it is)
+    int nrecorded = from_old && gf_mounted((old_root + "/romfs").c_str()) ? nup_record_paths(old_root.c_str(), recorded, NUP_RECORD_MAX) : 0;
     g_done = 0, g_total = 0, g_build_frac = -1, g_copy_skipped = false;
     std::string exefs, romfs;
     std::vector<std::string> dlc, nups;
     Nup *nup = NULL;  // (the source is a NUP file: what is in it, below)
     NupContents in_nup = {};
+    const char *version = NULL;  // (the folder's, once its exefs/main says it)
     bool unusable = false;  // (game packages rather than its files)
+    NupRun run = {};
+    run.progress = setup_progress;
     bool dlc_only = false;  // (the shaders precompiled are the game's: nothing new to precompile)
     bool new_version = post_update_pending(SW_VERSION);  // (runtime/post_update.h: a release's first start)
+    if (two) {
+        set_job("There is an extracted copy beside the NUP file", true, "Moving the game files would delete it. Choose Delete the extracted copy, or Back "
+                "to a folder, and then move them.");
+        goto done;
+    }
     if (src.empty() && check_copied_files(g_root).empty()) {  // copied already (an update needs new game code)
         g_copy_skipped = true;
         if (new_version) {  // what a wrong copy of the game would only show as a crash later (the RomFS of another version)
@@ -1216,6 +1425,10 @@ static void *extract_thread(void *) {
         goto check;
     }
     if (src.empty() && rt_game_place_missing(old_root.c_str())) { set_place_missing_failure(); goto done; }
+    if (src.empty()) {  // (nothing chosen, and the .nup of the game files there are isn't right)
+        std::string st = check_copied_files(old_root);
+        if (st == NUP_GONE || st == NUP_OTHER || st == NUP_BAD) { set_nup_status_failure(st); goto done; }
+    }
     set_job("Looking for the game files...");
     if (is_nup(src)) nups.push_back(src);
     else find_game(src, 0, exefs, romfs, dlc, nups, unusable);
@@ -1227,9 +1440,9 @@ static void *extract_thread(void *) {
         char real[1100];
         if (rt_is_link(d.c_str()) && rt_real_path(d.c_str(), real, sizeof real)) d = real;
     }
-    if (!k_nup_setup && !nups.empty() && exefs.empty() && romfs.empty() && dlc.empty()) { set_nup_later(); goto done; }
-    if (nups.size() == 1 && exefs.empty() && romfs.empty() && dlc.empty()) {  // (chosen, or the only thing in the folder)
-        std::vector<std::string> set = nup_set(nups[0]);
+    if (nrecorded) exefs.clear(), romfs.clear(), nups.assign(1, recorded[0]);  // (the DLC may be folders beside it)
+    if (nups.size() == 1 && exefs.empty() && romfs.empty() && (dlc.empty() || nrecorded)) {  // (chosen, or the only thing in the folder)
+        std::vector<std::string> set = nrecorded ? std::vector<std::string>(recorded, recorded + nrecorded) : nup_set(nups[0]);
         std::vector<const char *> paths;
         for (auto &p : set) paths.push_back(p.c_str()), fprintf(stderr, "[launcher] NUP: %s\n", p.c_str());
         char found[700] = "";
@@ -1255,15 +1468,39 @@ static void *extract_thread(void *) {
                         "them up, then the one with the downloadable content.");
                 goto done;
             }
-            if (!room_for_copy(in_nup.bytes, g_root, 0)) goto done;
+            if (dlc_in_nup()) goto have_dlc;
+            if (player_link(true) && rt_dlc_check(g_root.c_str()).state == RT_DLC_READY) goto have_dlc;  // (the same version, there already)
+            if (refuse_player_link(true) || !room_for_copy(in_nup.bytes, g_root, 0)) goto done;
+            if (!copy_can_go(g_root, true)) goto done;
             g_total = in_nup.bytes;
             set_job("Setting up the downloadable content...");
             remove_dlc(g_root);
-            r = nup_extract(nup, g_root.c_str(), setup_progress, found, sizeof found);
+            r = nup_extract(nup, g_root.c_str(), NULL, &run, NULL, found, sizeof found);
             if (r != NUP_OK) { remove_dlc(g_root); set_nup_failure(r, found); goto done; }
+        have_dlc:
             g_copy_skipped = dlc_only = true;
             goto check;
         }
+        // The game files set up are from this same .nup, which was moved or renamed: only where it is changes
+        if (!moving && nup_lost() && nup_record_same(g_root.c_str(), nup) && gamelib_present(g_root.c_str())) {
+            bool ok = nup_record_write(g_root.c_str(), nup, is_dir(g_root + "/romfs"));
+            fprintf(stderr, "[launcher] NUP: the same one in another place%s\n", ok ? "" : ", but nup.txt can't be written");
+            if (!ok) { set_failure(FAIL_COPY); goto done; }
+            nup_unmount();
+            g_copy_skipped = true;
+            goto check;
+        }
+        if (!moving && player_link()) {  // (behind a link of the player's: from this same .nup already, or not at all)
+            if (!check_copied_files(g_root).empty() || !nup_record_same(g_root.c_str(), nup)) { refuse_player_link(); goto done; }
+            g_copy_skipped = true;
+            if (!gamelib_present(g_root.c_str()) && !build_game_code()) goto done;
+            goto check;
+        }
+        // Every file in it, before the game files there are go
+        if (!nup_mount_check(NUP_CHECK, nup)) { set_nup_failure(NUP_UNREADABLE, set[0].c_str()); goto done; }
+        bool intact = files_intact(NUP_CHECK, in_nup.version, in_nup.dlc);
+        nup_unmount();
+        if (!intact) goto done;
     }
     if (exefs.empty() && romfs.empty() && !dlc.empty()) {  // DLC alone: added to the game files set up
         if (!check_copied_files(g_root).empty()) {
@@ -1271,9 +1508,16 @@ static void *extract_thread(void *) {
                     "them up, then the one with the downloadable content.");
             goto done;
         }
+        if (player_link(true) && !(dlc.size() == 1 && path_inside(dlc[0], g_root)) && !dlc_in_nup()) {
+            set_job("Checking the game files...");
+            if (!dlc_is_there(dlc)) { refuse_player_link(true); goto done; }
+            g_copy_skipped = dlc_only = true;
+            goto check;
+        }
+        if (!copy_can_go(g_root, true)) goto done;
         g_total = dlc_bytes(dlc);
         set_job("Setting up the downloadable content...");
-        if (!(dlc.size() == 1 ? setup_one_dlc(dlc[0]) : setup_dlc(dlc))) { set_failure(FAIL_COPY); goto done; }
+        if (!dlc_in_nup() && !(dlc.size() == 1 ? setup_one_dlc(dlc[0]) : setup_dlc(dlc))) { set_copy_failure(); goto done; }
         g_copy_skipped = dlc_only = true;
         goto check;
     }
@@ -1307,17 +1551,22 @@ static void *extract_thread(void *) {
             goto done;
         }
         if (!copy_source_intact(romfs, *v)) goto done;
+        version = v->name;
     }
     {
-        unsigned long long rbytes = nup ? in_nup.bytes : romfs_dir_bytes(romfs.c_str()), all = nup ? rbytes : rbytes + dlc_bytes(dlc);
+        unsigned long long rbytes = nup ? 0 : romfs_dir_bytes(romfs.c_str()), all = rbytes + dlc_bytes(dlc);
+        for (int i = 0; nup && i < nup_files(nup); i++)  // (a .nup stays where it is, but for the ExeFS)
+            if (!strncmp(nup_file_path(nup, i), "exefs/", 6)) all += nup_file_size(nup, i);  // i18n-skip
         const std::string to = moving ? dest : old_root;
         if (!moving && dest.empty() && rt_game_place_missing(to.c_str())) { set_place_missing_failure(); goto done; }
         dev_t from_disk, to_disk;
         // (from one of these folders itself: that one isn't deleted and copied)
         bool own = !nup && (path_inside(exefs, to) || path_inside(romfs, to));
         bool linked = !nup && disk_of(absolute_path(romfs), &from_disk) && disk_of(absolute_path(to), &to_disk) && from_disk == to_disk;
+        const bool link = !moving && player_link();
         // (on the same disk the files are hard links or clones where it can: no room of their own)
-        if (!linked && !own && !room_for_copy(all, to, rt_game_files_size(to.c_str()))) goto done;
+        if (!linked && !own && !link && !room_for_copy(all, to, rt_game_files_size(to.c_str()))) goto done;
+        if (moving && !own && !copy_can_go(to, false)) goto done;
         if (!make_root(to)) {
             set_job("That place can't be used for the game files", true, plain_text(to) + "\n\n" +
                     tr("Savage Wind couldn't make its folder there, or a folder with that name that isn't its own is in "
@@ -1334,6 +1583,10 @@ static void *extract_thread(void *) {
             fprintf(stderr, "[launcher] game files: from now on in %s (were in %s)\n", to.c_str(), old_root.c_str());
         }
         // (the picked folder can't be inside Savage Wind's own copy: setting up again deletes that first)
+        if (own && gf_mounted((g_root + "/romfs").c_str())) {  // (the extracted copy kept beside a .nup)
+            set_job("The game is played from the NUP file now.", true, "To play from this extracted copy again, choose Back to a folder.");
+            goto done;
+        }
         if (own) {
             // Choosing the copy itself (a portable folder whose extracted/ is the player's own, #590): nothing to copy,
             // only the game code to build, as Set up does with no folder chosen.
@@ -1347,34 +1600,60 @@ static void *extract_thread(void *) {
             bool dlc_in_place = false;  // (setup_dlc deletes the aoc folders first: never from themselves)
             for (auto &d : dlc) dlc_in_place |= path_inside(d, g_root);
             g_copy_skipped = true;
-            if (!dlc.empty() && !dlc_in_place) {
+            bool dlc_right = dlc.empty() || dlc_in_place;
+            if (!dlc_right && player_link(true)) {
+                if (!dlc_is_there(dlc)) { refuse_player_link(true); goto done; }
+                dlc_right = true;
+            }
+            if (!dlc_right) {
+                if (!copy_can_go(g_root, true)) goto done;
                 g_total = dlc_bytes(dlc);
                 set_job("Setting up the downloadable content...");
-                if (!setup_dlc(dlc)) { set_failure(FAIL_COPY); goto done; }
+                if (!setup_dlc(dlc)) { set_copy_failure(); goto done; }
             }
             if (!build_game_code()) goto done;
             goto check;
         }
-        if (!moved) rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
+        bool checked = false;
+        std::string held;
+        if ((g_update_copy || link) && !nup && !moving && update_copy(exefs, romfs, dlc, version, &checked, &held)) {
+            if (!(checked && gamelib_present(g_root.c_str())) && !build_game_code(checked)) goto done;
+            goto check;
+        }
+        if (!held.empty()) { set_held_failure(held); goto done; }  // (a fresh copy would stop at it too)
+        if (link) { refuse_player_link(); goto done; }
+        if (!moved && !copy_can_go(g_root, false)) goto done;
+        nup_unmount();
+        if (nup && !moved && gamelib_present(g_root.c_str())) {  // (the game code is right for these files, checked above)
+            for (const char *n : {"exefs", "romfs", "romfs.bin", NUP_RECORD}) rt_remove_game_file(g_root.c_str(), n);  // i18n-skip
+            remove_dlc(g_root);
+        } else if (!moved) rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
         make_root(g_root);
+        if (!copy_no_link(g_root)) goto done;
         g_total = rbytes;
-        set_job(nup ? "Extracting the game files..." : "Copying the game files...");
+        if (!nup) set_job("Copying the game files...");
         if (nup) {
             char found[700];
-            NupResult r = nup_extract(nup, g_root.c_str(), setup_progress, found, sizeof found);
+            NupResult r = nup_extract(nup, g_root.c_str(), "exefs", NULL, NULL, found, sizeof found);  // i18n-skip
             if (r != NUP_OK) { set_nup_failure(r, found); goto done; }
+            if (!nup_record_write(g_root.c_str(), nup, false)) { set_failure(FAIL_COPY); goto done; }
+            NupMountState m = nup_mount(g_root.c_str());
+            if (m != NUP_MOUNT_OK) {
+                set_nup_status_failure(m == NUP_MOUNT_MISSING ? NUP_GONE : m == NUP_MOUNT_CHANGED ? NUP_OTHER : NUP_BAD);
+                goto done;
+            }
         } else if (!romfs_copy_tree(exefs.c_str(), (g_root + "/exefs").c_str(), NULL) ||
-            !romfs_copy_tree(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
-            set_failure(FAIL_COPY);
+            !romfs_copy_tree_but(romfs.c_str(), (g_root + "/romfs").c_str(), version ? leave_out : NULL, (void *)version, setup_progress)) {
+            set_copy_failure();
             goto done;
         }
         if (!dlc.empty()) {
             set_job("Setting up the downloadable content...");
-            if (!setup_dlc(dlc)) { set_failure(FAIL_COPY); goto done; }
+            if (!setup_dlc(dlc)) { set_copy_failure(); goto done; }
         }
-        if (moved && gamelib_present(g_root.c_str())) {  // (moved: the game code stays where it is, right for these files)
-            if (!game_files_intact()) goto done;
-        } else if (!build_game_code()) goto done;
+        if ((moved || nup) && gamelib_present(g_root.c_str())) {  // (moved: the game code stays where it is, right for these files)
+            if (!nup && !game_files_intact()) goto done;
+        } else if (!build_game_code(nup != NULL)) goto done;
     }
 check:
     {
@@ -1400,11 +1679,15 @@ check:
             std::string head, hint;
             dlc_problem_text(dc, &head, &hint);
             set_job(head, true, hint);
-        } else
-            set_job(dlc_only ? "Downloadable content ready." : "Game files ready.");
+        } else {
+            set_job(dlc_only ? "Downloadable content ready." : "Game files ready.", false, g_different.empty() ? "" : different_text(20));
+            pthread_mutex_lock(&g_lock);
+            g_different_due = !g_different.empty() && (by_player || different_crc() != g_settings.different_files);
+            pthread_mutex_unlock(&g_lock);
+        }
     }
 done:
-    nup_close(nup);
+    if (nup) nup_unmount(), nup_close(nup);
     if (moved) {
         if (!g_job_failed) {
             snprintf(g_settings.game_files_dir, sizeof g_settings.game_files_dir, "%s", g_root == RT_GAME_DIR_DEFAULT ? "" : g_root.c_str());
@@ -1437,6 +1720,234 @@ done:
     g_busy = false;
     pthread_mutex_unlock(&g_lock);
     return NULL;
+}
+
+// ------------------------------------------------------------------ the folder to a NUP file, and back (runtime/nup_convert.h)
+static std::atomic<bool> g_converting{false}, g_conv_cancel{false};
+static std::atomic<int> g_conv_step;
+static std::atomic<uint64_t> g_conv_t0;
+static std::string g_conv_file;     // the .nup to make; "": back to a folder (set before the thread starts)
+static bool g_conv_ok;              // (after it: done)
+static std::atomic<int> g_ask_copy{0};  // 1: converted, and the extracted copy can go: the page asks; 2: asks once more
+
+static void conv_step(NupStep s) {
+    static const char *const text[] = {"Checking the game files...", "Packing the game files...", "Extracting the game files...",
+                                       "Reading the NUP file...", "Comparing every file..."};
+    g_done = 0, g_total = 0;
+    g_conv_step = s;
+    if (s != NUP_STEP_LIST && s != NUP_STEP_COMPARE) g_conv_t0 = SDL_GetTicks();
+    set_job(text[s]);
+}
+// How far it is, 0 to 1, and in *left the minutes it still takes (-1: not known yet)
+static float conv_progress(int *left) {
+    static const float from[] = {0, 0, 0, 0, 0.7f};  // (comparing takes less than half as long as the step before)
+    int s = g_conv_step;
+    unsigned long long d = g_done, t = g_total;
+    float part = t ? (float)((double)d / (double)t) : 0, f = from[s] + part * (s == NUP_STEP_COMPARE ? 0.3f : 0.7f);
+    if (s == NUP_STEP_LIST) f = 0;
+    uint64_t t0 = g_conv_t0;
+    double el = t0 ? (SDL_GetTicks() - t0) / 1000.0 : 0;
+    *left = f < 0.02f || el < 5 ? -1 : (int)ceil(el * (1 - f) / f / 60);
+    return f > 0.99f ? 0.99f : f;
+}
+static bool conv_stopped(void) { return g_conv_cancel; }
+
+// Played from a .nup, with an extracted copy beside it: the folders themselves, not what the .nup serves in their place
+static bool folder_kept(void) { return *nup_mount_path() && gf_mounted((g_root + "/romfs").c_str()) && is_dir(g_root + "/romfs"); }
+// ...which is Savage Wind's to delete: the rule of an old copy after a move (extract_thread), and never through a link
+static bool folder_ours(void) {
+    return (g_root != RT_GAME_DIR_DEFAULT || post_update_shipped()) && !rt_is_link(g_root.c_str()) && !rt_is_link((g_root + "/romfs").c_str());
+}
+// It may be the only one there is: a portable extracted/ is where the player's own files were from the start (#590), and nothing
+// tells it from a copy the setup made. In a place chosen for the game files it is always a copy.
+static bool folder_only_copy(uint64_t freed) { return g_root == RT_GAME_DIR_DEFAULT && freed > 100000000; }
+
+// What deleting it frees, found out once on a thread of its own (48,000 files to look at)
+enum { FREED_UNKNOWN, FREED_LOOKING, FREED_KNOWN };
+static std::atomic<int> g_freed_state{FREED_UNKNOWN};
+static std::atomic<uint64_t> g_freed;
+static void *freed_thread(void *) {
+    uint64_t n = 0;
+    plat_thread_background();
+    bool ok = nup_folder_freed(g_root.c_str(), NULL, &n);
+    fprintf(stderr, "[nup] deleting the extracted copy would free %.2f GB%s\n", n / 1e9, ok ? "" : " or more");
+    g_freed = n, g_freed_state = FREED_KNOWN;
+    return NULL;
+}
+static bool freed_known(void) {
+    if (g_freed_state == FREED_KNOWN) return true;
+    if (g_freed_state == FREED_UNKNOWN) {
+        g_freed_state = FREED_LOOKING;
+        pthread_t t;
+        pthread_create(&t, NULL, freed_thread, NULL);
+        pthread_detach(t);
+    }
+    return false;
+}
+static bool game_running(void) {  // (it holds its saves' lock)
+    char dir[1100];
+    ScLock *l = NULL;
+    sp_active_save_dir(NULL, dir, sizeof dir);
+    bool busy = sc_lock_take(dir, &l) == SC_LOCK_BUSY;
+    sc_lock_drop(l);
+    return busy;
+}
+
+// What the .nup of these game files comes to: the game's files are always the same ones, and so is their .nup
+static double nup_file_gb(bool dlc) { return dlc ? 14.7 : 13.4; }
+static std::string nup_default_dir(void) {  // where the game files are: beside extracted/, or in the place the player chose
+    if (g_root == RT_GAME_DIR_DEFAULT) return rt_data_root();
+    size_t sl = g_root.find_last_of("/\\");
+    return sl == std::string::npos ? rt_data_root() : g_root.substr(0, sl);
+}
+// A name nothing has in that folder
+static std::string nup_new_file(const std::string &dir, bool dlc) {
+    std::string base = dir + (dir.empty() || dir.back() == '/' || dir.back() == '\\' ? "" : PLAT_EXE_SUFFIX[0] ? "\\" : "/") + (dlc ? "BOTW-1.9.0-DLC" : "BOTW-1.9.0");  // i18n-skip
+    std::string f = base + ".nup";
+    for (int i = 2; i < 100 && (file_exists(f) || file_exists(f + ".part")); i++) f = base + "-" + std::to_string(i) + ".nup";
+    return f;
+}
+static double free_gb(const std::string &dir) {  // -1: unknown
+    std::error_code ec;
+    std::filesystem::space_info si = std::filesystem::space(dir, ec);
+    if (const char *t = getenv("SAVAGEWIND_TEST_FREE_GB")) return atof(t);
+    return ec ? -1 : si.available / 1e9;
+}
+static bool room_for_nup(const std::string &dir, double gb) {
+    double have = free_gb(dir);
+    if (have < 0 || have >= gb + 0.3) return true;
+    char hint[400];
+    snprintf(hint, sizeof hint, tr("This needs about %.1f GB free on that disk and there are %.1f GB. Free some space or choose a folder on another disk."), gb + 0.3, have);
+    set_job("Not enough free disk space", true, hint);
+    return false;
+}
+
+static void set_nup_dir_refused(void) {
+    set_job("The NUP file can't go in that folder", true, "Choose a folder that exists, on a disk that is connected, and not the game files' own.");
+}
+static void set_nup_inside(void) {
+    set_job("The NUP file is inside the game files' own folder", true,
+            "It would be deleted with the files there. Move the NUP file to another folder and choose it again with Set up game files.");
+}
+static void set_convert_failure(NupResult r, const std::string &found, BadFiles &bad, bool back) {
+    static const char *const same = "Nothing has changed: the game is played from the same files as before.";
+    std::string what = plain_text(found), head, hint;
+    char h[800];
+    fprintf(stderr, "[nup] %s: problem %d %s\n", back ? "back to a folder" : "converting", (int)r, found.c_str());
+    switch (r) {
+    case NUP_CANCELLED: set_job("Stopped. Nothing has changed."); return;
+    case NUP_EXTRA: case NUP_DAMAGED: case NUP_MISSING: {
+        if (back) break;
+        if (r == NUP_MISSING) snprintf(h, sizeof h, tr("Game files are missing: %s"), what.c_str()), head = h;
+        if (r == NUP_DAMAGED && bad.damaged.empty()) bad.damaged.push_back(what);
+        if (r == NUP_EXTRA && bad.extra.empty()) bad.extra.push_back(what);
+        for (int extra = 0; extra < 2; extra++) {
+            const std::vector<std::string> &files = extra ? bad.extra : bad.damaged;
+            if (files.empty()) continue;
+            if (files.size() == 1) snprintf(h, sizeof h, tr(extra ? "A file that isn't the game's: %s" : "A game file is damaged: %s"), files[0].c_str());
+            else snprintf(h, sizeof h, tr(extra ? "%d files that aren't the game's" : "%d game files are damaged"), (int)files.size());
+            if (head.empty()) head = h;
+            else hint += std::string(h) + "\n";
+            if (files.size() > 1) hint += file_list(files);
+        }
+        set_job(head, true, hint + trv("Only the game's own files are packed: all of version %s, alone or with both DLC, and nothing else. Take out "
+                                       "what isn't the game's (mods go in the Mods tab), or set the game files up again. ") + tr(same));
+        return;
+    }
+    case NUP_DLC_MERGED: set_dlc_merged_failure(); return;
+    case NUP_ONE_DLC: case NUP_DLC_VERSION: {
+        RtDlcCheck dc = rt_dlc_check(g_root.c_str());
+        dlc_problem_text(dc, &head, &hint);
+        set_job(head, true, hint);
+        return;
+    }
+    case NUP_FULL: set_job("The disk is full", true, tr("What was made so far is deleted. Free some space or choose a folder on another disk.") + std::string(" ") + tr(same)); return;
+    case NUP_FILE_LIMIT:
+        set_job("That disk can't hold a file this large", true, tr("It is formatted as FAT32, whose files can't be over 4 GB. Choose a folder on another disk.") + std::string(" ") + tr(same));
+        return;
+    case NUP_EXISTS: set_job("There is already a file with that name", true, what + (what.empty() ? "" : "\n\n") + tr("It is never replaced. Choose another folder or another name.")); return;
+    case NUP_WRITE:
+        set_job("The files couldn't be written", true, tr("Savage Wind can't write there, or an antivirus keeps it from doing it. Choose another folder, or add this one as an exclusion.") + std::string(" ") + tr(same));
+        return;
+    case NUP_NO_MEMORY: set_job("This PC ran out of memory", true, tr("Close your browser and other programs and try again.") + std::string(" ") + tr(same)); return;
+    case NUP_BUSY: set_job("Another Savage Wind is converting the game files", true); return;
+    case NUP_INSIDE:
+        if (back) set_nup_inside();
+        else set_nup_dir_refused();
+        return;
+    case NUP_DIFFERENT:
+        if (back && folder_kept())
+            set_job("The extracted copy isn't the same as the NUP file", true, what + "\n\n" + tr("It has changed since it was packed. Delete the extracted copy, then choose Back to a folder: it is made again from the NUP file.") + " " + tr(same));
+        else
+            set_job("What was written isn't the same when it is read back", true, what + "\n\n" + tr("The disk or the memory of this PC has errors. What was made is deleted.") + " " + tr(same));
+        return;
+    default: break;
+    }
+    set_nup_failure(r, found.c_str());
+}
+
+static void *convert_thread(void *) {
+    char found[700] = "";
+    BadFiles bad;
+    const std::string file = g_conv_file;
+    const bool back = file.empty();
+    NupRun run = {};
+    run.progress = check_progress, run.cancelled = conv_stopped, run.thread_start = plat_thread_background;
+    NupResult r;
+    plat_thread_background();
+    if (back) r = nup_back_to_folder(g_root.c_str(), &run, conv_step, found, sizeof found);
+    else {
+        std::string id;
+        const GameVersion *v = nso_build_id(g_root + "/exefs/main", &id) ? main_version(id) : NULL;
+        r = nup_convert(g_root.c_str(), v ? v->name : "", file.c_str(), &run, conv_step, found, sizeof found, BadFiles::add, &bad);
+    }
+    if (r == NUP_OK) {
+        nup_unmount();
+        NupMountState m = nup_mount(g_root.c_str());
+        fprintf(stderr, "[nup] %s: done (%d) %s\n", back ? "back to a folder" : "converted", (int)m, file.c_str());
+        set_job(back ? "The game is played from the extracted folder again. The NUP file is still there." : "The game is played from the NUP file now.");
+        if (!back && folder_kept() && folder_ours()) g_ask_copy = 1;
+        g_freed_state = FREED_UNKNOWN;
+        rt_game_links_update();
+    } else set_convert_failure(r, r == NUP_EXISTS ? file : found, bad, back);
+    pthread_mutex_lock(&g_lock);
+    g_conv_ok = r == NUP_OK;
+    g_stay_on_setup = true;
+    g_converting = false;
+    g_busy = false;
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+static pthread_t start_converting(const std::string &file) {
+    g_conv_file = file, g_conv_cancel = false, g_conv_ok = false, g_conv_step = 0, g_conv_t0 = 0, g_done = 0, g_total = 0;
+    g_ask_copy = 0;
+    g_file_size.set_suspended(true);
+    pthread_mutex_lock(&g_lock);
+    g_busy = true;
+    pthread_mutex_unlock(&g_lock);
+    g_converting = true;
+    pthread_t t;
+    pthread_create(&t, NULL, convert_thread, NULL);
+    return t;
+}
+// Closing the program meanwhile: it stops first, so that what is half made goes now and not at the next start
+static void stop_converting(void) {
+    g_conv_cancel = true;
+    for (int i = 0; i < 100 && g_converting; i++) SDL_Delay(50);
+}
+// The extracted copy, once the game is played from a .nup with the same files
+static bool delete_extracted_copy(void) {
+    if (game_running()) {
+        set_job("The game is running", true, "Close it first: it may be reading those files.");
+        return false;
+    }
+    bool ok = folder_kept() && folder_ours() && nup_delete_folder(g_root.c_str());
+    fprintf(stderr, "[nup] the extracted copy in %s: %s\n", g_root.c_str(), ok ? "deleted" : "not deleted");
+    if (ok) set_job("The extracted copy is deleted. The game is played from the NUP file.");
+    else if (nup_inside_folder(g_root.c_str())) set_nup_inside();
+    else set_job("The extracted copy couldn't be deleted", true, "Another program may be using its files.");
+    rt_game_links_update();
+    return ok;
 }
 
 // ------------------------------------------------------------------ command line (runtime/cli.h: savagewind <command>)
@@ -1473,6 +1984,11 @@ static bool choose_place(const std::string &parent) {
 // taken for a disk that went away; it stays chosen for a setup done now.
 static bool delete_game_files(void) {
     std::string was = g_root;
+    if (nup_inside_game_files(g_root.c_str())) {  // (the player's own file, moved in there)
+        fprintf(stderr, "[launcher] the game files stay: the .nup is inside them\n");
+        return false;
+    }
+    nup_unmount();  // (a .nup is only forgotten: the player's own file)
     if (!rt_remove_game_files(g_root.c_str())) return false;
     if (was == rt_game_dir() && was != RT_GAME_DIR_DEFAULT) {
         rt_set_game_dir("");
@@ -1564,6 +2080,79 @@ extern "C" int launcher_setup_cli(const char *root, const char *src, const char 
     return ok ? 0 : 1;
 }
 
+// savagewind convert-nup [<file.nup> | <folder>] [--delete-folder] and unpack-nup: what the game files page does. 0: done;
+// 130: stopped (Ctrl+C), and nothing has changed.
+extern "C" int launcher_convert_cli(const char *root, const char *to, bool back, bool delete_folder, bool yes, bool json) {
+    g_root = root;
+    saves_tab_set_game_files(root);
+    std::string why = check_copied_files(g_root), file;
+    bool mounted = gf_mounted((g_root + "/romfs").c_str()), dlc = rt_dlc_check(root).state == RT_DLC_READY, ran = false;
+    cli_catch_stop();
+    if (!why.empty()) set_job(why, true);
+    else if (back && !mounted) set_job("The game isn't played from a NUP file", true);
+    else if (!back && mounted) set_job("The game is played from the NUP file now.", true, plain_text(nup_mount_path()));
+    else {
+        std::string dir = to && is_dir(to) ? to : "";
+        if (!back) file = to && dir.empty() ? to : nup_new_file(dir.empty() ? nup_default_dir() : dir, dlc);
+        size_t sl = file.find_last_of("/\\");
+        if (room_for_nup(back ? absolute_path(g_root) : sl == std::string::npos ? "." : file.substr(0, sl + 1), back ? (folder_kept() ? 0 : dlc ? 16.6 : 15.2) : nup_file_gb(dlc))) {
+            ran = true;
+            pthread_t t = start_converting(file);
+            std::string last_job;
+            int last_pct = -1;
+            for (bool busy = true; busy;) {
+                if (cli_stop_requested()) g_conv_cancel = true;
+                pthread_mutex_lock(&g_lock);
+                busy = g_busy;
+                std::string job = g_job;
+                pthread_mutex_unlock(&g_lock);
+                int left, pct = (int)(conv_progress(&left) * 100);
+                static const char *const stage[] = {"check", "pack", "unpack", "read", "compare"};
+                if (busy && (job != last_job || pct != last_pct)) {
+                    if (json) {
+                        fprintf(cli_out, "{\"event\":\"progress\",\"stage\":\"%s\",\"percent\":%d,\"done\":%llu,\"total\":%llu,\"step\":", stage[g_conv_step],
+                                pct, (unsigned long long)g_done, (unsigned long long)g_total);
+                        cli_str(job);
+                        fprintf(cli_out, ",\"text\":");
+                        cli_str(tr(job.c_str()));
+                        fprintf(cli_out, "}\n");
+                    } else if (job != last_job) fprintf(cli_out, "%s\n", tr(job.c_str()));
+                    fflush(cli_out);
+                    last_job = job, last_pct = pct;
+                }
+                if (busy) SDL_Delay(100);
+            }
+            pthread_join(t, NULL);
+        }
+    }
+    bool ok = ran && g_conv_ok, stopped = ran && !ok && g_conv_cancel;
+    if (ok && !back && delete_folder) {
+        uint64_t freed = 0;
+        nup_folder_freed(root, NULL, &freed);
+        if (folder_only_copy(freed) && !yes) {
+            set_job("The game is played from the NUP file now.", false, tr("The extracted copy is still there.") + std::string(" ") +
+                    tr("This may be your only extracted copy of the game. If you delete it, the NUP file becomes the only one.") + " (--yes)");  // i18n-skip
+        } else ok = delete_extracted_copy();
+    }
+    if (json) {
+        fprintf(cli_out, "{\"event\":\"done\",\"ok\":%s,\"stopped\":%s,\"file\":", ok ? "true" : "false", stopped ? "true" : "false");
+        cli_str(file);
+        fprintf(cli_out, ",\"message\":");
+        cli_str(g_job);
+        fprintf(cli_out, ",\"hint\":");
+        cli_str(g_job_hint);
+        fprintf(cli_out, ",\"text\":");
+        cli_str(trv(g_job));
+        fprintf(cli_out, "}\n");
+    } else {
+        fprintf(cli_out, "%s\n", trv(g_job).c_str());
+        if (!g_job_hint.empty()) fprintf(cli_out, "%s\n", trv(g_job_hint).c_str());
+        if (ok && !back) fprintf(cli_out, "%s\n", file.c_str());
+    }
+    fflush(cli_out);
+    return ok ? 0 : stopped ? 130 : 1;
+}
+
 // savagewind verify: every check there is, in full - the files and their version, every RomFS file and byte, the
 // movies, the game code and the DLC read through. 0: all fine.
 extern "C" int launcher_verify_cli(const char *root, bool json) {
@@ -1626,12 +2215,15 @@ extern "C" int launcher_status_cli(const char *root, bool json) {
         cli_str(id);
         fprintf(cli_out, ",\"dlc\":");
         cli_str(dlc_state);
+        fprintf(cli_out, ",\"nup\":");
+        cli_str(nup_mount_path());
         fprintf(cli_out, ",\"savage_wind\":");
         cli_str(rt_version());
         fprintf(cli_out, "}\n");
     } else {
         fprintf(cli_out, "Savage Wind %s\n", rt_version());
         fprintf(cli_out, "Game files:  %s\n", root);
+        if (*nup_mount_path()) fprintf(cli_out, "NUP file:    %s\n", nup_mount_path());
         fprintf(cli_out, "Version:     %s\n", version.empty() ? "-" : version.c_str());
         fprintf(cli_out, "DLC:         %s\n", dlc_state);
         fprintf(cli_out, "Ready:       %s\n", why.empty() ? "yes" : why.c_str());
@@ -1650,6 +2242,10 @@ extern "C" int launcher_delete_cli(const char *root) {
     double gb = rt_game_files_size(root) / 1e9;
     bool ok = delete_game_files();
     fprintf(cli_out, ok ? "Deleted the game files (%.1f GB).\n" : "The game files couldn't be deleted (%.1f GB).\n", gb);
+    if (!ok && nup_inside_game_files(root)) {
+        set_nup_inside();
+        fprintf(cli_out, "%s\n%s\n", tr(g_job.c_str()), tr(g_job_hint.c_str()));
+    }
     return ok ? 0 : 1;
 }
 
@@ -1706,6 +2302,22 @@ static void SDLCALL picked_place(void *, const char *const *files, int) {
         return;
     }
     if (files[0]) select_place(files[0]);
+}
+
+// The folder for a new .nup ("": where the game files are)
+static bool g_nup_ask;
+static std::string g_nup_dir;
+static void select_nup_dir(const std::string &dir) {
+    if (!dir.empty() && (!is_dir(dir) || path_inside(dir, g_root))) {
+        set_nup_dir_refused();
+        return;
+    }
+    g_nup_dir = dir.empty() ? "" : absolute_path(dir);
+    set_job("");
+}
+static void SDLCALL picked_nup_dir(void *, const char *const *files, int) {
+    if (!files) set_job("Folder picker failed to open", true, "Type or paste the folder path below instead.");
+    else if (files[0]) select_nup_dir(files[0]);
 }
 
 // ------------------------------------------------------------------ the user's own Nintendo fonts (not shipped)
@@ -1783,7 +2395,7 @@ static int g_refocus = MAIN;  // (unused since the sidebar: kept for the older p
 static bool g_menu_small;  // sub pages: buttons in the small font
 int menu_settings_pages(UiNavPage *out, int max);                                                    // menu.mm
 int menu_page_goto_take(void);  // menu.mm: the page a result of the Search page opens, or -999
-void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter,  // menu.mm
+void menu_page_draw(int id, float scale, ImFont *font, ImFont *font_big, ImFont *font_semi, bool enter, bool game_running,  // menu.mm
                     void (*before)(int id, float scale));
 void menu_tabs_focus(bool first_tab);
 
@@ -2097,7 +2709,7 @@ static bool swmm_install_start(void) {
                                     "then curl --proto '=https' -LsSf \"$u\"; else wget -qO- \"$u\"; fi | sh";  // (i18n-skip)
     const char *argv[] = {"/bin/sh", "-c", cmd.c_str(), NULL};  // (i18n-skip: a command)
 #endif
-    g_swmm_proc = plat_spawn(argv, log.c_str(), false);
+    g_swmm_proc = plat_spawn(argv, log.c_str(), false, false);
     g_swmm_started = SDL_GetTicks();
     fprintf(stderr, "[launcher] SWMM+ installer %s (log: %s)\n", g_swmm_proc ? "started" : "couldn't start", log.c_str());
     return g_swmm_proc != 0;
@@ -2307,7 +2919,7 @@ static bool bc_start(int job, int pack) {
     argv.insert(argv.end(), {"controllers", verb});  // (i18n-skip: arguments)
     if (pack >= 0) argv.push_back(k_pad_packs[pack].key);
     argv.push_back(NULL);
-    g_bc.proc = plat_spawn(argv.data(), bc_log_path().c_str(), false);
+    g_bc.proc = plat_spawn(argv.data(), bc_log_path().c_str(), false, false);
     g_bc.job = g_bc.proc ? job : BC_NONE;
     g_bc.pack = pack;
     g_bc.exe = exe;
@@ -2517,6 +3129,45 @@ static bool menu_tip(float s) {
             (keys && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false))) ||
             (keys && getenv("SAVAGEWIND_LAUNCHER_TIP_GO"))) {  // (test: OK)
             g_settings.menu_tip_seen = true;
+            settings_save();
+            ImGui::CloseCurrentPopup();
+            go = true;
+        }
+        ImGui::EndPopup();
+    }
+    return go;
+}
+
+// After a setup that found videos or songs with other contents (gfc_media): which, and that the game can be played. Once:
+// an update that checks the same files again doesn't open it. Returns true once OK is pressed.
+static bool different_note(float s) {
+    bool go = false;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 20 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(UI_RAISED));
+    bool open = ImGui::BeginPopupModal("##different", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (open) {
+        bool keys = !ImGui::IsWindowAppearing();  // (not a key pressed before it opened)
+        ImGui::SetWindowFontScale(1.1f);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(tr("Game files ready."));
+        ImGui::Spacing();
+        ImGui::TextUnformatted(different_text(8).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 14 * s));
+        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::SetItemDefaultFocus();
+        if (ui_button(tr("OK"), UI_BTN_PRIMARY, s * 2, NULL, ImVec2(180 * s, 44 * s)) ||
+            (keys && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false))) ||
+            (keys && getenv("SAVAGEWIND_LAUNCHER_TIP_GO"))) {  // (test: OK)
+            g_settings.different_files = different_crc();
             settings_save();
             ImGui::CloseCurrentPopup();
             go = true;
@@ -2757,7 +3408,8 @@ static void prelaunch_tab(float sc) {
         if (ImGui::Button(tr("Delete"), ImVec2(220 * sc, 0))) {
             g_file_size.invalidate();
             bool ok = delete_game_files();  // (runtime/paths.c: only what the extraction made)
-            set_job(ok ? "Game files deleted." : "Could not delete the game files (not in Savage Wind's data folder?).", !ok);
+            if (!ok && nup_inside_game_files(g_root.c_str())) set_nup_inside();
+            else set_job(ok ? "Game files deleted." : "Could not delete the game files (not in Savage Wind's data folder?).", !ok);
             g_files_deleted = true;
             ImGui::CloseCurrentPopup();
         }
@@ -2822,8 +3474,8 @@ static void launcher_fonts(void) {
     g_fonts_lang = ui_lang_generation() * 10007 + ui_dynamic_generation();
     g_font_small = g_font_menu = g_font_title = NULL;
     {   // SWMM+'s fonts and icons (ui_theme.h), built for the layout unit
-        static const ImWchar latin[] = {0x20, 0xFF, 0x0100, 0x017F, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};
-        static const ImWchar cyrillic[] = {0x20, 0xFF, 0x0100, 0x017F, 0x400, 0x4FF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713,
+        static const ImWchar latin[] = {0x20, 0xFF, 0x0100, 0x017F, UI_PUNCT_RANGE, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+        static const ImWchar cyrillic[] = {0x20, 0xFF, 0x0100, 0x017F, 0x400, 0x4FF, UI_PUNCT_RANGE, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713,
                                            0x2713, 0x25B8, 0x25B8, 0};
         if (ui_theme_fonts(io.Fonts, &g_ui, !strcmp(ui_lang(), "ru") ? cyrillic : latin, ui_font_unit(g_layout_u))) {
             g_font_small = g_ui.body, g_font_menu = g_ui.semibold, g_font_title = g_ui.bold;
@@ -2844,8 +3496,8 @@ static void launcher_fonts(void) {
     const char *fonts[] = {test ? test : "", own.c_str(), "fonts/nintendo_udsgr_std_003.ttf",
                            "/System/Library/Fonts/Avenir Next.ttc", "/System/Library/Fonts/Helvetica.ttc",
                            "C:/Windows/Fonts/segoeui.ttf"};
-    static const ImWchar latin[] = {0x20, 0xFF, 0x0100, 0x017F, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + Latin-A, ‹ › → ✓ ▸
-    static const ImWchar cyrillic[] = {0x20, 0xFF, 0x0100, 0x017F, 0x400, 0x4FF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8,
+    static const ImWchar latin[] = {0x20, 0xFF, 0x0100, 0x017F, UI_PUNCT_RANGE, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + Latin-A, ‹ › → ✓ ▸
+    static const ImWchar cyrillic[] = {0x20, 0xFF, 0x0100, 0x017F, 0x400, 0x4FF, UI_PUNCT_RANGE, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8,
                                        0x25B8, 0};
     const ImWchar *ranges = !strcmp(ui_lang(), "ru") ? cyrillic : latin;
     auto add = [&](const char *p, float size, const ImWchar *r) {
@@ -3003,6 +3655,7 @@ extern "C" int launcher_prepare(const char *root, const char *src, const char *t
     g_root = root;
     if (to && !choose_place(to)) { fprintf(stderr, "[prepare] the game files can't go in %s\n", to); return 1; }
     g_src = src;
+    g_update_copy = true;
     g_busy = true;
     if (post_update_pending(SW_VERSION)) post_update_reset_shaders(SW_VERSION);  // (as a plain start does)
     pthread_t t;
@@ -3048,9 +3701,16 @@ extern "C" void launcher_run(const char *root, int mode) {
     // the game's Video settings apply on Play. (LAUNCHER_SHADERS is the game starting: its window as the game's.)
     bool own_window = mode != 3;
     if (own_window) winsize_config_mode(true);
+#ifdef SW_METAL
+    const int pictures = 2;
     ui_window_init();
-#ifndef SW_METAL
-    { extern void ui_window_show(void); ui_window_show(); }  // (made hidden for a start straight into the game)
+#else
+    // Hidden until its first picture: what comes before it (Vulkan, the fonts, the game files' check) left an empty
+    // black window for as long as it took (#1933)
+    uint64_t start_ns = plat_now_ns();
+    bool shown = false;
+    int pictures = 0;  // (counted to 2)
+    ui_window_init_hidden();
 #endif
     SDL_Window *win = ui_window();
     g_launcher_win = win;
@@ -3107,6 +3767,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     if (!auto_setup) explain_status(status);
     bool play = false;
     bool play_selected = false;  // (Play selected on the first frame; again after a "Title screen" reboot)
+    bool different_open = false, different_then_play = false;  // (different_note: to be opened; setup mode, the game after it)
     bool tip_then_play = false;  // (setup mode: the game files just got ready; the first-start note, then the game)
     if (auto_setup) {
         fprintf(stderr, "[launcher] setting up this version by itself (%s)\n", status.empty() ? "new version" : status.c_str());
@@ -3151,6 +3812,8 @@ extern "C" void launcher_run(const char *root, int mode) {
         }
         if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':') g_tab_request_ext = atoi(pg + 10);  // settings:<tab>
         if (pg && !strcmp(pg + 1, "delete")) page = SETUP, g_confirm_delete = true;
+        if (pg && (!strcmp(pg + 1, "converting") || !strcmp(pg + 1, "nup"))) page = SETUP, g_nup_ask = pg[1] == 'n';
+        if (pg && !strncmp(pg + 1, "nupcopy", 7)) page = SETUP, g_ask_copy = pg[8] ? 2 : 1;  // (its question, when there is a copy to delete; nupcopy2: the second one)
         if (pg && !strcmp(pg + 1, "tip")) g_settings.menu_tip_seen = false, g_tip_test = true;
     }
     // SAVAGEWIND_SETUP_FROM=<folder> (test): the game files page, set up from that folder at once (as choosing it and Set up)
@@ -3220,7 +3883,9 @@ extern "C" void launcher_run(const char *root, int mode) {
             }
         }
 #endif
-        menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
+        // (the Video tab's Fullscreen; after two pictures: the first time it reads the display's modes, a quarter of a
+        // second, and a window that opens maximized gets its picture of that size with the second)
+        if (pictures >= 2) menu_apply_window_requests(win);
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
@@ -3232,7 +3897,11 @@ extern "C" void launcher_run(const char *root, int mode) {
         while (SDL_PollEvent(&e)) {
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) exit(0);
+            if (e.type == SDL_EVENT_QUIT) {
+                stop_converting();
+                if (own_window && winsize_config_note(win, true)) settings_save();
+                exit(0);
+            }
             if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 pthread_mutex_lock(&g_lock);
                 bool b = g_busy;
@@ -3240,6 +3909,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 if (!b) refresh_dlc();
             }
         }
+        if (own_window && winsize_config_note(win, false)) settings_save();  // (its size, kept for the next time: #1933)
         // extraction finished: re-check
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
@@ -3250,8 +3920,13 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (g_root == rt_game_dir()) saves_tab_set_game_files(rt_game_dir());  // (the setup may have moved them)
             g_file_size.reset(g_root);
             status = check_game_files(g_root);
-            if (status.empty() && g_setup_only) {  // set up: on into the game (after the first-start note)
-                if (g_settings.menu_tip_seen) play = true;
+            pthread_mutex_lock(&g_lock);
+            different_open = status.empty() && g_different_due;
+            g_different_due = false;
+            pthread_mutex_unlock(&g_lock);
+            if (status.empty() && g_setup_only) {  // set up: on into the game (after the notes)
+                if (different_open) different_then_play = true;
+                else if (g_settings.menu_tip_seen) play = true;
                 else tip_then_play = true;
             } else if (status.empty() && !stay_on_setup_finished()) page = MAIN;
         }
@@ -3276,7 +3951,8 @@ extern "C" void launcher_run(const char *root, int mode) {
 #else
         {
             static const float clear_col[4] = {0.04f, 0.05f, 0.06f, 1};
-            if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
+            if (!shown) ui_window_show_before_picture();
+            if (!vk_frame_begin(clear_col)) { ui_window_show(); SDL_Delay(16); continue; }
             launcher_fonts_follow_language();
             rec_drain();  // (ImGui uploads its fonts on the queue the recorder thread submits on)
             ImGui_ImplVulkan_NewFrame();
@@ -3313,7 +3989,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             static int nav = NAV_HOME;
             static Page last_page = (Page)-1;
             int focus_side = -999;
-            bool enter = false;
+            bool enter = false, side_moved = false;  // (side_moved: the controller's cursor went to another page on the sidebar)
             if (page != last_page) {
                 if (page == MAIN) nav = NAV_HOME;
                 else if (page == SETUP) nav = NAV_FILES;
@@ -3342,7 +4018,7 @@ extern "C" void launcher_run(const char *root, int mode) {
             if (!popup_open && !typing && !lock) {  // L / R (Q / E): the page before / after
                 int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
-                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav;
+                if (step) nav = ui_sidebar_step(pages, npages, nav, step), focus_side = nav, side_moved = true;
             }
             static int focus_side_req = -999;
             if (focus_side_req != -999) focus_side = focus_side_req, focus_side_req = -999;
@@ -3382,6 +4058,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 ImVec2 xs = ImGui::CalcTextSize(ICON_XMARK);
                 wdl->AddText(ImVec2((a.x + b.x - xs.x) * 0.5f, (a.y + b.y - xs.y) * 0.5f), UI_TEXT, ICON_XMARK);
                 if (quit && !busy) {
+                    if (own_window) winsize_config_note(win, true);
                     settings_save();
                     exit(0);
                 }
@@ -3395,6 +4072,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 if (nav == NAV_FILES) g_confirm_delete = g_confirm_setup = false;
                 if (nav >= 0 && side_pick < 0) bind_capture_cancel(), settings_save();  // (leaving a settings page)
                 nav = side_pick;
+                side_moved = side_focus;
                 if (nav == NAV_FILES) refresh_dlc();
             }
             page = nav == NAV_HOME ? MAIN : nav == NAV_FILES ? SETUP : SETTINGS;
@@ -3424,7 +4102,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 // (the controller's cursor starts on Play. SetKeyboardFocusHere alone leaves ImGui's nav cursor hidden, and
                 //  A / Enter press the selected item only while it shows: Play looked selected but did nothing until a
                 //  d-pad move)
-                if (!play_selected) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
+                if (!play_selected || enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true), play_selected = true;
                 bool pressed = ui_button(tr("Play"), UI_BTN_PRIMARY, u, ICON_PLAY, ImVec2(0, 44 * u), ready);
                 {   // SAVAGEWIND_LAUNCHER_PRESS_PLAY=<frame> (test): Play pressed on that frame of the Home page
                     static long press_at = getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY") ? atol(getenv("SAVAGEWIND_LAUNCHER_PRESS_PLAY")) : 0, home_frames;
@@ -3606,11 +4284,18 @@ extern "C" void launcher_run(const char *root, int mode) {
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav == NAV_GENERAL) {
                 ui_page_title(tr("General"), tr("The problem report, the game's own fonts and launch options"), u, g_ui);
+                if (enter) ImGui::SetKeyboardFocusHere(), ImGui::SetNavCursorVisible(true);
                 prelaunch_tab(sc);
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else if (nav >= 0) {
                 g_bc_ready = status.empty(), g_bc_busy = busy;
-                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, page_before);
+                static bool running_cached = false;
+                static Uint64 running_at = 0;
+                if (nav == 0) {
+                    Uint64 now = SDL_GetTicks();
+                    if (!running_at || now - running_at >= 1000) running_cached = game_running(), running_at = now;
+                }
+                menu_page_draw(nav, sc, g_ui.body, g_ui.bold, g_ui.semibold, enter, nav == 0 && running_cached, page_before);
                 if (int p = menu_page_goto_take(); p != -999) nav = p;
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             } else {
@@ -3621,6 +4306,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                               welcome && !busy ? trv("Savage Wind needs your own copy of the game, version %s. Choose the folder "
                                                      "with its extracted files and set them up: the game starts when it's done.")
                                                      .c_str()
+                                               : *nup_mount_path() ? tr("The game, played straight from your NUP file")
                                                : tr("Savage Wind's own copy of the game, made once from your dump"),
                               u, g_ui);
                 bool back = false;
@@ -3636,7 +4322,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 auto check_left_of_value = [&](const std::string &v) {
                     ImVec2 rb = ImGui::GetItemRectMax(), ra = ImGui::GetItemRectMin();
                     float fs = ImGui::GetFontSize(), vw = ImGui::CalcTextSize(v.c_str()).x;
-                    float x = rb.x - 16 * sc - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
+                    float x = rb.x - 16 * sc - vw - fs * 1.2f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
                     ImU32 g = IM_COL32(120, 220, 120, 255);
                     ImDrawList *dl = ImGui::GetWindowDrawList();
                     dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
@@ -3655,16 +4341,25 @@ extern "C" void launcher_run(const char *root, int mode) {
                                          "copy. With no folder chosen, builds the game code again from Savage Wind's copy. "
                                          "Saves and settings are kept.");
 
-                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
+                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out; going
+                // through the sidebar's pages it stays there, until A
                 static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
-                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = 4;
+                if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = side_moved ? 0 : 4;
+                if (enter) focus_first = 4;
                 seen_frame = ImGui::GetFrameCount();
                 auto first_row = [&] {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 };
                 // (Set up game files and Add to Steam: a bar under the rows, always in sight - as the last rows, they
                 // were below the fold on a long page)
-                bool setup_bar = !ready || !g_confirm_delete;
+                if (!ready) g_nup_ask = false;
+                bool setup_bar = !ready || (!g_confirm_delete && !g_nup_ask);
+                // (converting, or the extracted copy's question: its first row is selected, for its text to be beside it from the start)
+                static int asked, ask_first;
+                const int asking = !ready || g_confirm_delete ? 0 : g_nup_ask ? 1 : folder_kept() && folder_ours() ? 2 * g_ask_copy : 0;
+                if (asking != asked) ask_first = asking ? 4 : 0;  // (for a few frames: the window may just have opened)
+                if (ask_first && ask_first--) opt_focus_first(true);
+                asked = asking;
                 opt_begin("##files", sc, setup_bar);
                 if (ready && !g_setup_only) {
                     // DELETE: frees Savage Wind's copy (runtime/paths.c removes only what the setup made, only inside
@@ -3673,8 +4368,9 @@ extern "C" void launcher_run(const char *root, int mode) {
                     char gb[128];
                     if (size.state == FileSizeCache::State::Ready) snprintf(gb, sizeof gb, "%.1f GB", size.bytes / 1e9);
                     else snprintf(gb, sizeof gb, "%s", tr(size.state == FileSizeCache::State::Pending ? "Calculating..." : "Unavailable"));
-                    opt_section("Game files");
-                    if (!g_confirm_delete) {
+                    if (!asking) opt_section("Game files");
+                    if (asking) {
+                    } else if (!g_confirm_delete) {
                         if (opt_action("Delete game files", gb, "Frees the space Savage Wind's copy of the game files takes. "
                                        "Saves and settings are kept, and your own game files aren't touched: you can "
                                        "set the game files up again from them.", true))
@@ -3688,13 +4384,113 @@ extern "C" void launcher_run(const char *root, int mode) {
                             refresh_dlc();
                             dlc_st = g_dlc;
                             if (ok) set_job("Game files deleted.");
+                            else if (nup_inside_game_files(g_root.c_str())) set_nup_inside();
                             else set_job("Couldn't delete the game files", true, "They aren't in Savage Wind's data folder, "
                                          "so they were left alone.");
                             g_confirm_delete = false;
                         }
                         if (opt_action("Cancel", "", "Keeps the game files.", true)) g_confirm_delete = false;
                     }
-                    if (!g_confirm_delete) {  // the DLC set up (added from the folder chosen below), checking and removing it
+                    if (!g_confirm_delete && g_nup_ask) {  // converting: what it means first, all of it beside every row
+                        bool dlc = dlc_st.state == RT_DLC_READY;
+                        std::string dir = g_nup_dir.empty() ? nup_default_dir() : g_nup_dir, file = nup_new_file(dir, dlc);
+                        double have = free_gb(dir);
+                        char num[700];
+                        snprintf(num, sizeof num, tr("Now: %s in about %d files. As a NUP file: about %.1f GB in one file. Free on that disk: %.1f GB."),
+                                 gb, dlc ? 48000 : 41000, nup_file_gb(dlc), have < 0 ? 0 : have);
+                        std::string d = tr("Packs the extracted game files into one NUP file and plays the game from it. Nothing is built again, and "
+                                           "saves, settings and mods stay as they are. Every file is compared before anything changes, and the "
+                                           "extracted copy is only deleted if you say so at the end.");
+                        d += std::string("\n\n") + num;
+                        d += std::string("\n\n") + tr("In favour: one file instead of thousands, and quicker loading from a hard drive (24 s instead of 32 s "
+                                                      "to enter the world on the one we tried). It plays at the same fps.");
+                        d += std::string("\n\n") + tr("Against: it saves only a little space. Without the extracted copy, Savage Wind 0.7.2 and older, and "
+                                                      "versions based on them, can't play from it, mods need SWMM+ 1.4.0 or later, and other programs "
+                                                      "that read the folder won't find the game.");
+                        d += std::string("\n\n") + tr("The file is your personal copy of the game: don't share it.");
+                        d += "\n\n" + file;
+                        opt_section("Convert to a NUP file");
+                        if (opt_action("Folder for the NUP file", tr(g_nup_dir.empty() ? "Beside the game files" : "Another folder"), d.c_str(), true))
+                            SDL_ShowOpenFolderDialog(picked_nup_dir, NULL, win, NULL, false);
+                        first_row();
+                        {
+                            static char dir_buf[1024];
+                            static std::string dir_shown = "?";
+                            if (dir_shown != g_nup_dir) dir_shown = g_nup_dir, snprintf(dir_buf, sizeof dir_buf, "%s", g_nup_dir.c_str());
+                            if (opt_text("Path of that folder", dir_buf, sizeof dir_buf, "Beside the game files", d.c_str()))
+                                select_nup_dir(trim_folder_path(dir_buf)), dir_shown = "?";
+                        }
+                        if (opt_action_button("Convert", "", d.c_str(), OPT_BUTTON_PRIMARY) && room_for_nup(dir, nup_file_gb(dlc))) {
+                            g_nup_ask = false;
+                            pthread_detach(start_converting(file));
+                        }
+                        if (opt_action("Cancel", "", "Keeps the current game files.", true)) g_nup_ask = false;
+                    } else if (!g_confirm_delete && !g_nup_ask) {
+                        bool from_nup = gf_mounted((g_root + "/romfs").c_str()), kept = folder_kept(), ours = kept && folder_ours();
+                        if (!kept) g_ask_copy = 0;
+                        opt_section("NUP file");
+                        char missed[1100];
+                        NupMountState wrong = nup_mount_fallback(missed, sizeof missed);
+                        if (wrong != NUP_MOUNT_NONE) {  // (said here too, not only in the log)
+                            std::string wrong_d = tr("The game is played from the extracted copy beside it, which has the same files. Put the NUP file back "
+                                                     "where it was, or connect its disk, and choose this to look again. Convert to a NUP file makes a new one.");
+                            wrong_d += std::string("\n\n") + missed;
+                            if (opt_action(wrong == NUP_MOUNT_MISSING ? NUP_GONE : wrong == NUP_MOUNT_CHANGED ? NUP_OTHER : NUP_BAD,
+                                           tr("Extracted copy in use"), wrong_d.c_str(), true)) {
+                                nup_unmount();
+                                status = check_game_files(g_root);
+                                refresh_dlc();
+                            }
+                        }
+                        if (!from_nup) {
+                            if (opt_action("Convert to a NUP file", "", "Packs the extracted game files into one file and plays the game from it. The next "
+                                           "screen says what is good and bad about it before anything starts.", true))
+                                g_nup_ask = true, g_confirm_setup = false, set_job("");
+                        } else {
+                            std::string copy_d = tr("The game is played from the NUP file, which has the same files: this copy isn't used while the NUP "
+                                                    "file is there. With it, older versions of Savage Wind and other programs still find the game, and "
+                                                    "the game is played from it if the NUP file is ever missing.");
+                            const bool known = ours && freed_known();
+                            const uint64_t freed = known ? g_freed.load() : 0;
+                            const bool only = known && folder_only_copy(freed);
+                            char frees[300];
+                            if (!known) snprintf(frees, sizeof frees, "%s", tr("Calculating..."));
+                            else if (freed < 100000000) snprintf(frees, sizeof frees, "%s", tr("Deleting it frees almost no space: its files are the same ones on the disk as in the folder you set up from."));
+                            else snprintf(frees, sizeof frees, tr("Deleting it frees up to %.1f GB."), freed / 1e9);
+                            const char *only_d = tr("This may be your only extracted copy of the game. If you delete it, the NUP file becomes the only one.");
+                            copy_d += std::string("\n\n") + frees;
+                            if (only) copy_d += std::string("\n\n") + only_d;
+                            copy_d += "\n\n" + absolute_path(g_root);
+                            if (ours && g_ask_copy) {
+                                bool sure = g_ask_copy == 2;
+                                std::string sure_d = std::string(only_d) + "\n\n" + frees + "\n\n" + absolute_path(g_root);
+                                if (opt_action_button("Keep the extracted copy", "", sure ? sure_d.c_str() : copy_d.c_str(), OPT_BUTTON_PRIMARY)) g_ask_copy = 0;
+                                if (!known) opt_disable_next();
+                                if (opt_action_button(sure ? "Yes, delete it" : "Delete the extracted copy", "", sure ? sure_d.c_str() : copy_d.c_str(), OPT_BUTTON_DANGER)) {
+                                    if (only && !sure) g_ask_copy = 2;
+                                    else {
+                                        g_file_size.invalidate();
+                                        delete_extracted_copy();
+                                        g_ask_copy = 0;
+                                    }
+                                }
+                            } else if (ours) {
+                                if (opt_action("Delete the extracted copy", tr("Not used"), copy_d.c_str(), true)) g_ask_copy = 1;
+                            }
+                            char need[300];
+                            snprintf(need, sizeof need, tr("It needs about %.1f GB free where the game files are; there are %.1f GB."),
+                                     dlc_st.state == RT_DLC_READY ? 16.6 : 15.2, fmax(0, free_gb(absolute_path(g_root))));
+                            std::string back_d = tr(kept ? "Plays from the extracted copy again, after comparing every file of it with the NUP file. The NUP file "
+                                                           "stays where it is."
+                                                         : "Extracts the game files from the NUP file, compares every one and plays from them again, as older "
+                                                           "versions of Savage Wind do. Nothing is built again. The NUP file stays where it is.");
+                            if (!kept) back_d += std::string("\n\n") + need;
+                            if (opt_action("Back to a folder", "", back_d.c_str(), true) &&
+                                room_for_nup(absolute_path(g_root), kept ? 0 : dlc_st.state == RT_DLC_READY ? 16.6 : 15.2))
+                                pthread_detach(start_converting(""));
+                        }
+                    }
+                    if (!g_confirm_delete && !g_nup_ask) {  // the DLC set up (added from the folder chosen below), checking and removing it
                         std::string dlc_v = dlc_value_text(dlc_st);
                         std::string dlc_d = tr("Checks whether The Master Trials and The Champions' Ballad are complete and "
                                                "recognized by the game.");
@@ -3723,9 +4519,12 @@ extern "C" void launcher_run(const char *root, int mode) {
                         }
                         if (dlc_st.state == RT_DLC_READY) check_left_of_value(dlc_v);
                         std::string dl = dlc_folders_list(dlc_st.present_mask);
-                        if (dl.empty()) opt_disable_next();
-                        if (opt_action("Remove downloadable content", dl.empty() ? tr("Not set up") : dl.c_str(),
-                                       tr("The Master Trials and The Champions' Ballad, from your own copy of them. To add "
+                        bool in_nup = gf_mounted((g_root + "/aoc1").c_str());  // (the player's own file: nothing to remove)
+                        if (dl.empty() || in_nup) opt_disable_next();
+                        if (opt_action("Remove downloadable content", in_nup ? tr("In the NUP file") : dl.empty() ? tr("Not set up") : dl.c_str(),
+                                       in_nup ? tr("The DLC comes in the NUP file the game is played from. To play without it, set up "
+                                                   "from a NUP file that has none.")
+                                       : tr("The Master Trials and The Champions' Ballad, from your own copy of them. To add "
                                           "them, choose the folder with their extracted RomFS (or the game's folder, if "
                                           "they're in it) below and set up. Removing them keeps your saves."), true)) {
                             g_file_size.invalidate();
@@ -3735,7 +4534,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                         }
                     }
 #ifndef SW_METAL
-                    if (!g_confirm_delete && shader_precompile_available()) {  // all the shaders, now (or again)
+                    if (!g_confirm_delete && !g_nup_ask && shader_precompile_available()) {  // all the shaders, now (or again)
                         char date[32] = "";
                         int nsh = 0, pst = shader_precompile_status(&nsh, date, sizeof date);
                         std::string pd = tr("Translates and compiles every shader of the game now, so that none stutters the "
@@ -3762,7 +4561,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                         }
                     }
 #endif
-                    if (!g_confirm_delete && dlss_fetch_offered()) {  // NVIDIA's DLSS libraries, now (or again)
+                    if (!g_confirm_delete && !g_nup_ask && dlss_fetch_offered()) {  // NVIDIA's DLSS libraries, now (or again)
                         bool have = dlss_fetch_present();
                         opt_section("NVIDIA DLSS");
                         // Don't grey this once the library is there: a grey row reads as "DLSS is unavailable".
@@ -3775,7 +4574,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                             pthread_detach(t);
                         }
                     }
-                    if (!g_confirm_delete && xess_fetch_offered()) {  // Intel's XeSS library, now (or again)
+                    if (!g_confirm_delete && !g_nup_ask && xess_fetch_offered()) {  // Intel's XeSS library, now (or again)
                         bool have = xess_fetch_present();
                         opt_section("Intel XeSS");
                         if (have) opt_disable_next();
@@ -3789,26 +4588,23 @@ extern "C" void launcher_run(const char *root, int mode) {
                         }
                     }
                 }
-                if (!ready || !g_confirm_delete) {  // choose the folder, set up (again: from it, or the game code alone)
+                if (!ready || (!g_confirm_delete && !g_nup_ask)) {  // choose the folder, set up (again: from it, or the game code alone)
                     opt_section(!ready ? "Your copy of the game" : "Set up again");
                     if (busy) opt_disable_next();
                     if (opt_action("Game files folder", src_v.c_str(), src_d.c_str(), true))
                         SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
                     if (!src.empty() && !is_nup(src)) check_left_of_value(src_v);
-                    if (!k_nup_setup) {  // (version 0.7.3: set_nup_later)
-                        opt_disable_next();
-                        opt_action("Or a NUP file", tr("In version 0.7.3"),
-                                   tr("Savage Wind can already read NUP files, but playing the game straight from one, "
-                                      "without a second copy on the disk, needs more work: it comes in version 0.7.3. Until "
-                                      "then, choose the folder with the extracted game files."));
-                    } else {   // or a NUP file
+                    {   // or a NUP file
                         static const SDL_DialogFileFilter nup_f[] = {{"NUP", "nup"}};  // i18n-skip
                         bool chosen = is_nup(src);
                         std::string nup_v = tr(chosen ? "Selected" : "Choose...");
                         std::string nup_d = trv("Instead of a folder: a NUP file (.nup) with your own copy of the game, version %s, "
                                                 "with no DLC or with both. A game packed in several files (its update, its DLC) "
                                                 "is read whole when they are beside this one.");
+                        nup_d += std::string("\n\n") + tr("The game is played straight from it, without a second copy on the disk: "
+                                                         "keep the file where it is.");
                         if (chosen) nup_d += std::string("\n\n") + tr("Chosen:") + " " + src;
+                        else if (*nup_mount_path()) nup_d += std::string("\n\n") + nup_mount_path();
                         if (busy) opt_disable_next();
                         if (opt_action("Or a NUP file", nup_v.c_str(), nup_d.c_str(), true))
                             SDL_ShowOpenFileDialog(picked_nup, NULL, win, nup_f, 1, NULL, false);
@@ -3960,7 +4756,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                         if (update_rollback_start()) exit(0);
                     }
                 }
-                if (!busy && !g_confirm_delete) {  // (also while setting up: the game code build is when many decide)
+                if (!busy && !g_confirm_delete && !g_nup_ask) {  // (also while setting up: the game code build is when many decide)
                     opt_section("Developer options");
                     bool dev = launch_flags_dev();
                     if (opt_toggle("Developer options", &dev, false, k_dev_options_desc)) launch_flags_set_dev(dev);
@@ -4033,12 +4829,13 @@ extern "C" void launcher_run(const char *root, int mode) {
                     }
                 }
                 opt_end();
-                if ((g_confirm_delete || g_confirm_setup) && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+                if ((g_confirm_delete || g_confirm_setup || g_nup_ask || g_ask_copy) && !busy && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
                                                               ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    g_confirm_delete = g_confirm_setup = false, back = true;  // (B / Esc: back out of the question first)
+                    g_confirm_delete = g_confirm_setup = g_nup_ask = false, g_ask_copy = 0, back = true;  // (B / Esc: back out of the question first)
                 content_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
                 static bool test_busy = getenv("SAVAGEWIND_LAUNCHER_SHOT") && strstr(getenv("SAVAGEWIND_LAUNCHER_SHOT"), ":extracting");
-                if (busy || test_busy) {  // working: everything dimmed, a card with a progress bar in front (input waits)
+                static bool test_convert = getenv("SAVAGEWIND_LAUNCHER_SHOT") && strstr(getenv("SAVAGEWIND_LAUNCHER_SHOT"), ":converting");
+                if (busy || test_busy || test_convert) {  // working: everything dimmed, a card with a progress bar in front (input waits)
                     ImDrawList *fg = ImGui::GetForegroundDrawList();
                     ImVec2 o = ImGui::GetMainViewport()->Pos;
                     fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 150));
@@ -4049,7 +4846,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                     ImGui::SetNextWindowFocus();
                     ImGui::Begin("##busy", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
-                    ImGui::End();
+                    bool converting = g_converting || test_convert;
                     float f = test_busy ? 0.42f : extract_progress();
                     // (while the game code is built: what's happening, on whose files - runtime/gamebuild.c)
                     bool recompiling = g_build_frac >= 0, dlc_check = g_dlc_checking;
@@ -4079,6 +4876,17 @@ extern "C" void launcher_run(const char *root, int mode) {
                             atomic_store(&g_pc.cancel, true);
                     }
 #endif
+                    static char left_note[160];
+                    if (converting) {
+                        int left = -1;
+                        f = test_convert ? 0.42f : conv_progress(&left);
+                        if (test_convert) left = 2;
+                        title = tr(g_conv_file.empty() && !test_convert ? "Back to a folder" : "Convert to a NUP file");
+                        if (left > 0) snprintf(left_note, sizeof left_note, tr("About %d min left"), left);
+                        else snprintf(left_note, sizeof left_note, "%s", tr("Working out how long it takes..."));
+                        notes[0] = left_note, notes[1] = tr("Cancel, Esc or B stops it and leaves everything as it was."), nnotes = 2;
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) g_conv_cancel = true;
+                    }
                     if (g_dlss_fetching) f = g_dlss_frac, title = tr("Downloading NVIDIA DLSS"), nnotes = 0;
                     if (g_xess_fetching) f = g_xess_frac, title = tr("Downloading Intel XeSS"), nnotes = 0;
                     ImFont *tf = g_ui.bold, *bf = g_ui.body;
@@ -4089,7 +4897,8 @@ extern "C" void launcher_run(const char *root, int mode) {
                     for (int i = 0; i < nnotes; i++)  // (wide enough for its text, within the window)
                         pw = fmaxf(pw, bf->CalcTextSizeA(nfs, FLT_MAX, 0, notes[i]).x + 64 * u);
                     pw = fminf(fmaxf(pw, ts.x + 64 * u), ds.x - 32 * u);
-                    float ph = bar_y + 6 * u + 18 * u + line_h + (nnotes ? 10 * u + nnotes * line_h : 0) + 28 * u;
+                    const float ch = 36 * u;  // (converting: a Cancel button under it, for the mouse and touch)
+                    float ph = bar_y + 6 * u + 18 * u + line_h + (nnotes ? 10 * u + nnotes * line_h : 0) + 28 * u + (converting ? ch + 16 * u : 0);
                     ImVec2 a(o.x + (ds.x - pw) * 0.5f, o.y + (ds.y - ph) * 0.5f), b(a.x + pw, a.y + ph);
                     fg->AddRectFilled(a, b, UI_RAISED, 10 * u);
                     fg->AddRect(a, b, UI_BORDER, 10 * u, 0, 1.0f);
@@ -4099,7 +4908,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                     if (f > 0) fg->AddRectFilled(ba, ImVec2(ba.x + (bb.x - ba.x) * f, bb.y), UI_ACCENT, 3 * u);
                     char line[200];
 #ifndef SW_METAL
-                    std::string step = shaders ? precompile_line() : tr(test_busy ? "Setting up the game files..." : job.c_str());
+                    std::string step = shaders ? precompile_line() : tr(test_busy ? "Setting up the game files..." : test_convert ? "Packing the game files..." : job.c_str());
 #else
                     std::string step = tr(test_busy ? "Setting up the game files..." : job.c_str());
 #endif
@@ -4108,6 +4917,16 @@ extern "C" void launcher_run(const char *root, int mode) {
                     fg->AddText(bf, sfs, ImVec2(a.x + 32 * u, bb.y + 18 * u), UI_TEXT_DIM, line);
                     for (int i = 0; i < nnotes; i++)
                         fg->AddText(bf, nfs, ImVec2(a.x + 32 * u, bb.y + 18 * u + (i + 1) * line_h + 10 * u), UI_MUTED, notes[i]);
+                    if (converting) {
+                        const char *c = tr(g_conv_cancel ? "Stopping..." : "Cancel");
+                        ImVec2 cs = bf->CalcTextSizeA(sfs, FLT_MAX, 0, c), cb(b.x - 32 * u, b.y - 24 * u), ca(cb.x - fmaxf(120 * u, cs.x + 40 * u), cb.y - ch);
+                        ImGui::SetCursorScreenPos(ca);
+                        if (ImGui::InvisibleButton("##stop", ImVec2(cb.x - ca.x, cb.y - ca.y))) g_conv_cancel = true;
+                        fg->AddRectFilled(ca, cb, ImGui::IsItemHovered() ? UI_TRACK : UI_RAISED, 6 * u);
+                        fg->AddRect(ca, cb, UI_BORDER, 6 * u, 0, 1.0f);
+                        fg->AddText(bf, sfs, ImVec2((ca.x + cb.x - cs.x) * 0.5f, (ca.y + cb.y - cs.y) * 0.5f), UI_TEXT, c);
+                    }
+                    ImGui::End();
                 }
                 if (back) content_focus = false;  // (that B was the question's)
             }
@@ -4117,7 +4936,7 @@ extern "C" void launcher_run(const char *root, int mode) {
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
                 bool b = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-                if (b && !popup_open && !typing && !busy && cap_dev < 0 && !saves_tab_busy() && !(nav == NAV_FILES && !content_focus && (g_confirm_delete || g_confirm_setup))) {
+                if (b && !popup_open && !typing && !busy && cap_dev < 0 && !saves_tab_busy() && !(nav == NAV_FILES && !content_focus && (g_confirm_delete || g_confirm_setup || g_nup_ask || g_ask_copy))) {
                     if (content_focus && ImGui::GetCurrentContext()->NavCursorVisible) focus_side_req = nav;
                     else if (side_focus && nav != NAV_HOME && !g_setup_only) {
                         bind_capture_cancel();
@@ -4156,6 +4975,12 @@ extern "C" void launcher_run(const char *root, int mode) {
 
             // the first start's note on where the settings are: after Play, or in setup mode once the game files are
             // ready; OK starts the game
+            if (different_open) ImGui::OpenPopup("##different"), different_open = false;
+            if (different_note(s) && different_then_play) {
+                different_then_play = false;
+                if (g_settings.menu_tip_seen) play = true;
+                else tip_then_play = true;
+            }
             if (g_tip_test) ImGui::OpenPopup("##menutip"), g_tip_test = false;
             if (tip_then_play) ImGui::OpenPopup("##menutip"), tip_then_play = false;
             if (menu_tip(s)) play = true;
@@ -4191,6 +5016,13 @@ extern "C" void launcher_run(const char *root, int mode) {
             bool shot = shot_at && ++frame == shot_at;
             vk_frame_end(shot ? getenv("SAVAGEWIND_SHOT_PATH") ? getenv("SAVAGEWIND_SHOT_PATH") : "build/launcher.png" : NULL);
             if (shot) exit(0);
+            if (pictures < 2) pictures++;
+            if (!shown) {
+                rec_drain();  // (the picture goes to the window on the recorder thread)
+                ui_window_show();
+                shown = true;
+                fprintf(stderr, "[launcher] the window's first picture: %.0f ms\n", (plat_now_ns() - start_ns) / 1e6);
+            }
 #endif
         }
         // At most 60 frames a second, 20 without focus (#131): the present mode is the game's (Video > VSync), and with
@@ -4206,7 +5038,10 @@ extern "C" void launcher_run(const char *root, int mode) {
     }
     // play: cancel the size traversal before handing the window to the game
     g_file_size.stop();
-    if (own_window) winsize_config_mode(false), winsize_apply(win);  // (the game's own Video settings: fullscreen...)
+    if (own_window) {
+        winsize_config_note(win, true);  // (saved below)
+        winsize_config_mode(false), winsize_apply(win);  // (the game's own Video settings: fullscreen...)
+    }
     settings_save();
     SDL_SetWindowTitle(win, "Savage Wind");
     splash_unload();

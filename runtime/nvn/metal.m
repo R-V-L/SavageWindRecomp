@@ -1095,7 +1095,7 @@ void backend_present(NvnTexture *t) {
     if (shot_from < 0) { const char *e = getenv("SAVAGEWIND_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }
     if (shot_every && b && b->tex && total_frames % shot_every == 0 && (long)total_frames >= shot_from) {
         char path[256];
-        if (shot_from) mkdir("build/frames", 0755);
+        if (shot_from) SDL_CreateDirectory("build/frames");
         snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png", total_frames);
         save_png(b->tex, path);
         if (getenv("SAVAGEWIND_EXIT_AFTER_SHOT")) { fflush(stderr); _exit(0); }
@@ -1176,7 +1176,12 @@ int ui_run(void) {
         // runtime/nvn/vulkan/device.c ui_run)
         uint64_t t0 = SDL_GetTicks();
         while (SDL_GetTicks() - t0 < 16 && SDL_WaitEventTimeout(&e, 16)) {
-            if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); exit(0); }
+            if (e.type == SDL_EVENT_QUIT) {
+                extern void dualsense_speaker_shutdown(void);
+                dualsense_speaker_shutdown();
+                LOG("window closed\n");
+                exit(0);
+            }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
             input_pointer_event(&e);
             if (menu_handle_event(&e)) continue;

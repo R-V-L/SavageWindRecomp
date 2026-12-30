@@ -2,8 +2,12 @@
 #include <assert.h>
 #include <sys/mman.h>
 #include "../runtime/quick_drop.c"
-void quick_replace_durability(uint64_t screen, int count, int selected, bool bottom) {
-    (void)screen; (void)count; (void)selected; (void)bottom;
+Settings g_settings;
+static int numbers;  // (Show Equipment Durability, runtime/pc_cursor.c)
+void quick_selector_durability(Cpu *c, uint64_t s, int count, bool replace, bool bottom) {
+    (void)c;
+    assert(s == 0x7240050000ull && count == 2 && !replace && !bottom);
+    numbers++;
 }
 uint64_t rt_log_bytes;  // (rt.h's LOG: runtime/dispatch.c)
 void rt_log_capped(void) {}
@@ -57,6 +61,11 @@ int main(void) {
     edge(&c, QUICK_DROP_BUTTON);
     assert(requests == 1 && (consumed & QUICK_DROP_BUTTON));
     rt_quick_drop_menu(&c); assert(requests == 1);
+    assert(!numbers);  // (only with the option, in the selectors of weapons, bows and shields)
+    g_settings.show_durability = true;
+    rt_quick_drop_menu(&c); assert(numbers == 1);
+    ST32(screen + 0x3738, 3); rt_quick_drop_menu(&c); assert(numbers == 1);
+    ST32(screen + 0x3738, 0); g_settings.show_durability = false;
     assert(!memcmp(&c, &before, sizeof c) && !depth && locks == unlocks);
     duplicate = true; edge(&c, QUICK_DROP_BUTTON); assert(requests == 1); duplicate = false;
     ST32(screen + 0x3880, 0); edge(&c, QUICK_DROP_BUTTON); assert(requests == 1);
@@ -83,3 +92,11 @@ bool quick_replace_menu(Cpu *c) { (void)c; return false; }
 bool quick_replace_bottom_layout(void) { return false; }
 
 Settings g_settings;
+
+// The synthetic guest memory sits at a fixed guest address, inside the shadow gap AddressSanitizer keeps
+// inaccessible: let the fixed mapping there succeed.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+const char *__asan_default_options(void) { return "protect_shadow_gap=0"; }
+#endif
+#endif

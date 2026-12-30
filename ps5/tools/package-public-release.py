@@ -160,7 +160,10 @@ def embedded_container(data):
     # file start; literals alone are not evidence of an embedded container.
     for match in re.finditer(b'SARC', data):
         pos = match.start()
-        if data[pos + 4:pos + 8] in (b'\x14\x00\xff\xfe', b'\x00\x14\xfe\xff'):
+        # A SARC header is followed by its SFAT table at +0x14; code may hold the header
+        # constant in an instruction immediate without embedding a container.
+        if data[pos + 4:pos + 8] in (b'\x14\x00\xff\xfe', b'\x00\x14\xfe\xff') and \
+                data[pos + 0x14:pos + 0x18] == b'SFAT':
             return 'SARC'
     for match in re.finditer(b'Yaz0', data):
         pos = match.start()

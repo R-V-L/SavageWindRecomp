@@ -366,6 +366,7 @@ void winsize_config_size(unsigned display, int *w, int *h, int *min_w, int *min_
     if (min_w) *min_w = 1280;
     if (min_h) *min_h = 720;
 }
+void winsize_refresh_start(void) {}
 void winsize_refresh(void *sdl_window) { (void)sdl_window; }
 void winsize_apply(void *sdl_window) {
     (void)sdl_window;

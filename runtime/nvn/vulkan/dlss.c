@@ -18,6 +18,7 @@
 // DLSS stays off. The layout is not guessed again while the game runs.
 #include "dlss.h"
 #include "record.h"
+#include "../output_scale.h"
 #include "../../dlss_fetch.h"
 
 #include <math.h>
@@ -27,6 +28,7 @@
 #include <string.h>
 
 #include "../../paths.h"
+#include "../../settings.h"
 
 #if (defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))) && !defined(__PROSPERO__)
 
@@ -338,8 +340,8 @@ static bool utf8_to_wchar(const char *s, wchar_t *out, size_t cap) {
     return true;
 }
 
-// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation, when it is in the
-// same folder (the setup downloads Super Resolution; frame generation stays off without its own library).
+// Bit 0: libnvidia-ngx-dlss.so, Super Resolution. Bit 1: libnvidia-ngx-dlssg.so, frame generation. The setup
+// downloads both; each stays off without its own library.
 static int dlls_here(void) {
     static int have = -1;
     if (have > 0) return have;  // (a miss is not remembered: Configuration can download the library while running)
@@ -520,6 +522,15 @@ static bool vtable_ok(bool log_fail) {
     return good;
 }
 
+#ifndef _WIN32
+// (debug) NGX's own log lines (SAVAGEWIND_DLSS_NGX_LOG), from any of its threads, into this one
+static void ngx_log(const char *msg, int level, int feature) {
+    (void)level, (void)feature;
+    size_t len = msg ? strlen(msg) : 0;
+    LOG("[ngx] %s%s", msg ? msg : "", len && msg[len - 1] == '\n' ? "" : "\n");
+}
+#endif
+
 static bool ngx_start(void) {
 #ifdef _WIN32
     slots_msvc();
@@ -556,6 +567,10 @@ static bool ngx_start(void) {
     const wchar_t *snippet_paths[1] = {g_snippet_dir};
     path_info.paths.path = snippet_paths;
     path_info.paths.length = g_snippet_dir[0] ? 1u : 0u;
+    {   // (debug) SAVAGEWIND_DLSS_NGX_LOG=<1|2>: NGX's own log (1 on, 2 verbose) as [ngx] lines
+        const char *lv = getenv("SAVAGEWIND_DLSS_NGX_LOG");
+        if (lv && atoi(lv) > 0) path_info.logging.callback = (void *)ngx_log, path_info.logging.min_level = atoi(lv);
+    }
 #endif
     bool inited = ok(N.init(NGX_APP_ID, g_data_dir, g_vk.inst, g_vk.phys, g_vk.dev, vkGetInstanceProcAddr,
                             vkGetDeviceProcAddr, NGX_VERSION_API,
@@ -660,6 +675,7 @@ static unsigned g_in_w, g_in_h, g_out_w, g_out_h, g_quality;
 static VkFormat g_color_format, g_output_format;
 static float g_mv_sx, g_mv_sy;
 static bool g_mv_scale_set;
+static int g_model;  // (settings dlss_preset it was made with: another one after a visit to the start screen)
 
 void vk_wait_idle_for_contexts(void);  // (device.c)
 static void release_feature(void) {  // (the GPU done with it: dlss_run waits, vk_dlss_shutdown comes after the last frame)
@@ -692,12 +708,19 @@ static bool dlss_older_rtx(const char *name) {
     return false;
 }
 static void p_dlss_preset(NgxParam *p) {
-    static int preset = -2;
-    if (preset == -2) {
+    static int preset, chosen = -1;
+    if (chosen != g_settings.dlss_preset) {
+        chosen = g_settings.dlss_preset;
         const char *e = getenv("SAVAGEWIND_DLSS_PRESET");
-        preset = e ? atoi(e) : dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
+        if (e) preset = atoi(e);
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_E) preset = DLSS_PRESET_E;
+        else if (g_settings.dlss_preset == DLSS_PRESET_OPT_K) preset = DLSS_PRESET_K;
+        else preset = dlss_older_rtx(g_vk.props.deviceName) ? DLSS_PRESET_E : DLSS_PRESET_K;
         LOG("[dlss] model: preset %d (%s)\n", preset,
-            e ? "SAVAGEWIND_DLSS_PRESET" : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
+            e ? "SAVAGEWIND_DLSS_PRESET"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_E ? "CNN (E)"
+              : g_settings.dlss_preset == DLSS_PRESET_OPT_K ? "Transformer (K)"
+              : preset == DLSS_PRESET_E ? "CNN: an RTX 20 / 30 card" : "transformer");
     }
     if (preset <= DLSS_PRESET_DEFAULT) return;
     static const char *const hints[] = {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
@@ -726,7 +749,7 @@ static void dlss_run(void *arg) {
     VkFormat cf = j->color.r.img.format, of = j->out.r.img.format;
     if (!g_available) { atomic_store(&g_failed, 1); return; }
     if (!g_feature || g_in_w != cw || g_in_h != ch || g_out_w != ow || g_out_h != oh || g_quality != j->quality ||
-        g_color_format != cf || g_output_format != of) {
+        g_color_format != cf || g_output_format != of || g_model != g_settings.dlss_preset) {
         if (g_feature) vk_wait_idle_for_contexts();  // (frames in flight still use it)
         release_feature();
         static const int q[] = {NGX_PERF_ULTRAQUALITY, NGX_PERF_MAXQUALITY, NGX_PERF_BALANCED, NGX_PERF_MAXPERF,
@@ -754,6 +777,7 @@ static void dlss_run(void *arg) {
             p_seti(p, "PerfQualityValue", mode);
             p_seti(p, "DLSS.Feature.Create.Flags", NGX_DLSS_IS_HDR | NGX_DLSS_MV_LOWRES);
             p_seti(p, "DLSS.Enable.Output.Subrects", 0);
+            g_model = g_settings.dlss_preset;
             p_dlss_preset(p);
             NgxResult r = N.create(j->cb, NGX_FEATURE_SUPERSAMPLING, p, &g_feature);
             if (NGX_OK(r)) {
@@ -854,6 +878,8 @@ static NgxHandle *g_fg;        // (the recorder's; let go on the queue thread wi
 static NgxParam *g_fg_params;  // (its own map: NGX's maps keep what was set)
 static uint32_t g_fg_w, g_fg_h, g_fg_rw, g_fg_rh;  // (queue thread) what the feature is made for
 static VkFormat g_fg_format;
+static bool g_fg_recomp;       // (queue thread) made with NGX's HUD recomposition
+static bool g_fg_dynamic;      // (queue thread) made for a scene whose size changes (Video > Upscaler mode > Dynamic)
 static _Atomic int g_fg_failed;  // (from a job, known to the queue thread a frame late) 1: an evaluation, 2: making it
 
 bool vk_dlssg_available(void) { return g_fg_available; }
@@ -931,8 +957,7 @@ static const char *const k_fg_zero_u[] = {
     "DLSSG.OutputRealSubrectHeight"};
 static const char *const k_fg_zero_f[] = {
     "DLSSG.JitterOffsetX", "DLSSG.JitterOffsetY", "DLSSG.CameraPinholeOffsetX", "DLSSG.CameraPinholeOffsetY",
-    "DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", "DLSSG.BidirectionalDistortionFieldLowPrecision.Scale",
-    "DLSSG.MinRelativeLinearDepthObjectSeparation"};
+    "DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", "DLSSG.BidirectionalDistortionFieldLowPrecision.Scale"};
 static const char *const k_fg_null[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.BidirectionalDistortionField",
                                         "DLSSG.OutputReal", "DLSSG.OutputDisableInterpolation"};
 
@@ -941,9 +966,10 @@ static const char *const k_fg_null[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.Bidi
 typedef struct {
     VkCommandBuffer cb;
     NgxResourceVK color, hudless, depth, motion, out[3];
+    NgxResourceVK ui_alpha;  // (has_ui_alpha: DLSSG.UIAlpha)
     VkImage motion_image;  // (SAVAGEWIND_DLSSG_MV_TEST: cleared first)
     int count;
-    bool make, reset, camera_motion;
+    bool make, reset, camera_motion, has_ui_alpha, recomp, dynamic;
     uint32_t w, h, rw, rh;
     VkFormat format;
     float clip_to_prev[4][4], prev_to_clip[4][4], view_to_clip[4][4], clip_to_view[4][4], to_lens[4][4];
@@ -976,9 +1002,13 @@ static void dlssg_run(void *arg) {
         p_setu(p, "DLSSG.BackbufferFormat", (unsigned)j->format);
         p_setu(p, "DLSSG.Width", j->w);  // (the generic width / height alone are deprecated for it)
         p_setu(p, "DLSSG.Height", j->h);
+        // (read when the feature is made, not at the evaluations: NVIDIA's nvsdk_ngx_defs_dlssg.h)
+        p_setu(p, "DLSSG.UserInterfaceRecompositionEnabled", j->recomp);
+        // (the depth and motion images may change size from one evaluation to the next)
+        p_setu(p, "DLSSG.DynamicResolution", j->dynamic);
         NgxResult r = N.create(j->cb, NGX_FEATURE_FRAMEGENERATION, p, &g_fg);
-        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u), format %d: %s\n", j->w, j->h, j->rw, j->rh,
-            j->format, result_name(r));
+        LOG("[dlss] frame generation %ux%u (depth and motion %ux%u%s), format %d%s: %s\n", j->w, j->h, j->rw, j->rh,
+            j->dynamic ? ", changing" : "", j->format, j->recomp ? ", HUD recomposition" : "", result_name(r));
         if (!NGX_OK(r)) {
             g_fg = NULL;
             atomic_store(&g_fg_failed, 2);  // (FSR 3 from then on: vk_dlssg_dispatch, device.c fg_wanted)
@@ -1000,8 +1030,21 @@ static void dlssg_run(void *arg) {
     p_setp(p, "DLSSG.Depth", &j->depth);
     p_setp(p, "DLSSG.HUDLess", &j->hudless);
     for (size_t i = 0; i < sizeof k_fg_null / sizeof *k_fg_null; i++) p_setp(p, k_fg_null[i], NULL);
+    if (j->has_ui_alpha) p_setp(p, "DLSSG.UIAlpha", &j->ui_alpha);  // (set to NULL just above when there is none)
     for (size_t i = 0; i < sizeof k_fg_zero_u / sizeof *k_fg_zero_u; i++) p_setu(p, k_fg_zero_u[i], 0);
+    p_setu(p, "DLSSG.ColorBuffersHDR", j->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);  // (HDR: PQ, exec.c vk_fg_generate)
     for (size_t i = 0; i < sizeof k_fg_zero_f / sizeof *k_fg_zero_f; i++) p_setf(p, k_fg_zero_f[i], 0);
+    // The least linear depth (1 / (1 - depth)) between two surfaces: 40 is NGX's default, right for most games by
+    // NVIDIA's guide. (testing) SAVAGEWIND_DLSSG_OBJSEP=<n>: another, 0 or more
+    static float objsep = -1;
+    if (objsep < 0) {
+        objsep = 40;
+        if (getenv("SAVAGEWIND_DLSSG_OBJSEP")) {
+            objsep = fmaxf((float)atof(getenv("SAVAGEWIND_DLSSG_OBJSEP")), 0);
+            LOG("[dlss] frame generation: object separation %g\n", objsep);
+        }
+    }
+    p_setf(p, "DLSSG.MinRelativeLinearDepthObjectSeparation", objsep);
     p_setp(p, "DLSSG.CameraViewToClip", j->view_to_clip);
     p_setp(p, "DLSSG.ClipToCameraView", j->clip_to_view);
     p_setp(p, "DLSSG.ClipToLensClip", j->to_lens);
@@ -1051,11 +1094,21 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
         return false;
     }
     uint32_t w = f->color->width, h = f->color->height, rw = f->depth->width, rh = f->depth->height;
+    // The HUD interpolated apart from the scene and put back over it (SAVAGEWIND_DLSSG_UI_RECOMP=1; with DLSSG.UIAlpha)
+    static int recomp_on = -1;
+    if (recomp_on < 0) recomp_on = getenv("SAVAGEWIND_DLSSG_UI_RECOMP") != NULL;
+    bool recomp = recomp_on && f->ui_alpha;
     bool make = false;
-    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format) {
+    // (Dynamic resolution: the scene's size is each evaluation's; making it again at every step waited for the GPU.
+    // Out of Dynamic the size follows a frame later: made again then, once)
+    bool dynamic = dynamic_res_active();
+    if (dynamic && g_fg_dynamic) g_fg_rw = rw, g_fg_rh = rh;
+    if (g_fg_w != w || g_fg_h != h || g_fg_rw != rw || g_fg_rh != rh || g_fg_format != f->view_format ||
+        g_fg_recomp != recomp || (dynamic && !g_fg_dynamic)) {
         if (g_fg_w) vk_wait_idle_for_contexts();  // (frames in flight still use it; the recorder drained)
         vk_dlssg_release();
-        g_fg_w = w, g_fg_h = h, g_fg_rw = rw, g_fg_rh = rh, g_fg_format = f->view_format;
+        g_fg_w = w, g_fg_h = h, g_fg_rw = rw, g_fg_rh = rh, g_fg_format = f->view_format, g_fg_recomp = recomp;
+        g_fg_dynamic = dynamic;
         make = true;
     }
 
@@ -1071,6 +1124,7 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     DlssgJob *j = &jobs[nj++ & 7];
     memset(j, 0, sizeof *j);
     j->cb = cb, j->make = make, j->w = w, j->h = h, j->rw = rw, j->rh = rh, j->format = f->view_format;
+    j->recomp = recomp, j->dynamic = dynamic;
     mul4(s, f->prev_vp, t), mul4(t, vpi, t2), mul4(t2, si, t), to_ngx(t, j->clip_to_prev);
     mul4(s, f->vp, t), mul4(t, pvpi, t2), mul4(t2, si, t), to_ngx(t, j->prev_to_clip);
     mul4(s, f->proj, t), to_ngx(t, j->view_to_clip);
@@ -1096,6 +1150,8 @@ bool vk_dlssg_dispatch(VkCommandBuffer cb, const DlssgFrame *f) {
     j->count = f->count;
     j->color = image_resource(f->color, f->view_format, false);
     j->hudless = image_resource(f->hudless, f->view_format, false);
+    j->has_ui_alpha = f->ui_alpha != NULL;
+    if (j->has_ui_alpha) j->ui_alpha = image_resource(f->ui_alpha, f->ui_alpha->format, false);
     j->depth = image_resource(f->depth, f->depth->format, false);
     j->motion = image_resource(f->motion, f->motion->format, false);
     for (int k = 0; k < f->count; k++) j->out[k] = image_resource(f->out[k], f->out[k]->format, true);

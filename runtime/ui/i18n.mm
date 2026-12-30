@@ -23,6 +23,7 @@
 extern "C" {
 #include "../language.h"
 #include "../paths.h"
+#include "../rt.h"
 }
 
 static bool has_turkish_chars(const char *s);
@@ -281,19 +282,32 @@ static std::mutex dyn_lock;
 static std::unordered_set<uint32_t> seen_glyphs;
 static std::string dynamic_glyphs;
 static int dynamic_gen = 0;
+static std::vector<std::pair<unsigned, unsigned>> merged_glyphs;  // (what the fallback fonts were last asked for)
 
+// The languages whose texts need glyphs from a fallback font (ui_merge_fallback_font)
+static bool fallback_lang(const char *l) {
+    for (const char *f : {"ja", "ko", "zh-Hans", "zh-Hant", "ru", "th", "he"})
+        if (!strcmp(l, f)) return true;
+    return false;
+}
+
+// The fonts are made again only for a glyph they lack and can get. Every one has Latin-1 and Latin Extended-A, the
+// fallback fonts have the ranges they were made with, and without a fallback font only a CJK text brings one in.
 extern "C" void ui_register_glyphs(const char *text) {
     if (!text || !*text) return;
+    const bool fallback = fallback_lang(ui_lang()) || fallback_lang(menu_lang_for(language_text_code()));
     std::lock_guard<std::mutex> g(dyn_lock);
     bool added = false;
     const unsigned char *p = (const unsigned char *)text;
     while (*p) {
         const unsigned char *start = p;
         unsigned c = decode(p);
-        if (c >= 0x80) {
+        if (c >= 0x180) {
             if (seen_glyphs.insert(c).second) {
                 dynamic_glyphs.append((const char *)start, (size_t)(p - start));
-                added = true;
+                bool have = false;
+                for (auto &r : merged_glyphs) have |= c >= r.first && c <= r.second;
+                added |= !have && (fallback || c >= 0x2E80);
             }
         }
     }
@@ -521,6 +535,10 @@ static const char *const ko_fonts[] = {"C:/Windows/Fonts/malgun.ttf", "/usr/shar
                                        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
                                        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
                                        "/System/Library/Fonts/AppleSDGothicNeo.ttc", nullptr};
+// (macOS 15 has no PingFang.ttc there, or one whose outlines only Apple's own code draws: font_drawable. #1925)
+#define MAC_CHINESE_FONTS "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Medium.ttc", \
+                          "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Supplemental/Songti.ttc", \
+                          "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"
 static const char *const zh_hans_fonts[] = {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc",
                                             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                                             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -529,7 +547,7 @@ static const char *const zh_hans_fonts[] = {"C:/Windows/Fonts/msyh.ttc", "C:/Win
                                             "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
                                             "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
                                             "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
-                                            "/System/Library/Fonts/PingFang.ttc", nullptr};
+                                            "/System/Library/Fonts/PingFang.ttc", MAC_CHINESE_FONTS, nullptr};
 static const char *const zh_hant_fonts[] = {"C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/mingliu.ttc",
                                             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                                             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -537,7 +555,7 @@ static const char *const zh_hant_fonts[] = {"C:/Windows/Fonts/msjh.ttc", "C:/Win
                                             "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
                                             "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
                                             "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-                                            "/System/Library/Fonts/PingFang.ttc", nullptr};
+                                            "/System/Library/Fonts/PingFang.ttc", MAC_CHINESE_FONTS, nullptr};
 
 // Thai: Noto Sans Thai, shipped (third_party/fonts/NotoSansThai, OFL: neither Fira Sans nor the CJK fonts have Thai), then
 // the system's
@@ -560,14 +578,33 @@ static int ttc_face(const char *path, const char *lang) {
     return !strcmp(lang, "ko") ? 1 : !strcmp(lang, "zh-Hans") ? 2 : !strcmp(lang, "zh-Hant") ? 3 : 0;
 }
 
+// Whether a font file has outlines the atlas can draw (TrueType or CFF), in this face of a .ttc. Without them the atlas
+// takes the file and every character of it comes out as "?".
+static bool font_drawable(const char *path, int face) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    auto be = [](const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; };
+    uint8_t h[16];
+    uint32_t at = 0;
+    bool ok = fread(h, 1, 12, f) == 12;
+    if (ok && !memcmp(h, "ttcf", 4)) {
+        ok = (uint32_t)face < be(h + 8) && !fseek(f, 12 + 4 * face, SEEK_SET) && fread(h, 1, 4, f) == 4;
+        at = ok ? be(h) : 0;
+        ok = ok && !fseek(f, (long)at, SEEK_SET) && fread(h, 1, 12, f) == 12;
+    }
+    bool outlines = false;
+    for (int i = 0, n = ok ? h[4] << 8 | h[5] : 0; i < n && !outlines && fread(h, 1, 16, f) == 16; i++)
+        outlines = !memcmp(h, "glyf", 4) || !memcmp(h, "CFF ", 4);
+    fclose(f);
+    return outlines;
+}
+
 static bool add_single_fallback(ImFontAtlas *atlas, float size, const ImFontConfig *base,
                                 const char *const *fonts, const char *lang,
                                 const ImVector<ImWchar> &ranges, const char *shipped_path = nullptr) {
     auto try_load = [&](const char *path) -> bool {
         if (!path || !*path) return false;
-        FILE *f = fopen(path, "rb");
-        if (!f) return false;
-        fclose(f);
+        if (!font_drawable(path, ttc_face(path, lang))) return false;
         ImFontConfig cfg = base ? *base : ImFontConfig();
         cfg.MergeMode = true;
         cfg.FontNo = ttc_face(path, lang);
@@ -628,6 +665,9 @@ bool ui_merge_fallback_font(ImFontAtlas *atlas, float size, const ImFontConfig *
         b.AddText("0123456789%()/:.,-+ ");
         ranges.clear();
         b.BuildRanges(&ranges);
+        std::lock_guard<std::mutex> g(dyn_lock);
+        merged_glyphs.clear();
+        for (int i = 0; i + 1 < ranges.Size && ranges[i]; i += 2) merged_glyphs.emplace_back(ranges[i], ranges[i + 1]);
     }
 
     bool merged = false;
@@ -665,6 +705,11 @@ bool ui_merge_fallback_font(ImFontAtlas *atlas, float size, const ImFontConfig *
                                      : !strcmp(cjk_lang, "zh-Hant") ? zh_hant_fonts
                                      : zh_hans_fonts;
             merged |= add_single_fallback(atlas, size, base, fonts, cjk_lang, ranges);
+            static bool said;
+            if (!merged && !said) {
+                said = true;
+                LOG("[ui] no font for %s found: put one in the data folder's fonts/, as NotoSansCJK-Regular.ttc\n", cjk_lang);
+            }
         }
     }
 

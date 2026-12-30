@@ -74,6 +74,11 @@ void rt_paths_init(void) {
     fprintf(stderr, "[paths] data: %s (absolute reads, broker writes)\n", SB_ROOT);
 }
 
+bool rt_game_path(const char *rel, char *out, size_t n) {
+    if (!rel || !out || !n) return false;
+    return (size_t)snprintf(out, n, "%s/game/%s", rt_data_root(), rel) < n;
+}
+
 bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     (void)dev_rel;
     if (!name || !out || !n) return false;

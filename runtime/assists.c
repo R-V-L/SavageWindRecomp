@@ -83,10 +83,25 @@ uint32_t rt_stamina(uint32_t oldv, uint32_t newv) {
     return out;
 }
 
+// What a second of the bow's slow motion in midair costs (tools/patches.py _bow_slow_cost): Stamina drain leaves it at the
+// game's own. rt_stamina scales the whole loss of a frame, all costs in one, so this one is divided here and comes out as
+// it was, also beside other costs.
+uint32_t rt_bow_slow_cost(uint32_t cost) {
+    const int pct = g_settings.stamina_drain;
+    if (pct <= 0 || pct == 100) return cost;
+    float f;
+    memcpy(&f, &cost, 4);
+    f = f * 100.0f / (float)pct;
+    memcpy(&cost, &f, 4);
+    return cost;
+}
+
 // Perfect dodge window: PlayerSideStep and PlayerBackJump's enter_ copy their JustAvoidTime parameter into the action's
-// state (tools/patches.py _just_avoid_time). The parameter is in seconds; at 100% the game's own value stays.
+// state (tools/patches.py _just_avoid_time). The parameter is in seconds; at 100% the game's own value stays,
+// and at 0 (Off) there are no perfect dodges and no Flurry Rush.
 float rt_just_avoid_time(float time) {
     int pct = g_settings.perfect_dodge_window;
+    if (pct <= 0) return 0.0f;
     if (pct <= 100) return time;
     if (pct > PERFECT_DODGE_WINDOW_MAX) pct = PERFECT_DODGE_WINDOW_MAX;
     return time * ((float)pct / 100.0f);
@@ -195,6 +210,9 @@ int rt_cook_great_success(void) { return g_settings.cook_great_success; }
 // Master Mode's healing enemies (tools/patches.py _enemy_regen, #1429): each enemy counts down the time since it was
 // last hit and then heals a share of its life at every turn. With the option on that turn never comes.
 int rt_no_enemy_regen(void) { return g_settings.no_enemy_regen; }
+// Bow Lift Smuggle Slide (tools/patches.py _blss): 1 = the ray Link casts ahead of him while he steps up hits the
+// object he holds, as in 1.6.0, and he slides along with it; 0 = it misses it, as in 1.9.0, and he floats on the spot.
+int rt_blss(void) { return g_settings.blss; }
 
 bool assists_no_fall_damage_enabled(void) { return g_settings.no_fall_damage; }
 float assists_speed_scale(float ratio, bool active) {

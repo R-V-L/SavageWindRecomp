@@ -48,6 +48,7 @@ typedef struct {
     bool provoking_last;  // VK_EXT_provoking_vertex: flat outputs from a primitive's last vertex, as NVN
     bool custom_border, divisor, host_import, memory_budget, memory_priority, pageable_device_local_memory, sparse_queue, sparse_buffer,
         sparse_nonresident_strict, sparse_host_import, wide_lines;
+    bool heap_mirror;  // (Windows) what the GPU uses of the game's heap kept in video memory, no import (exec_memory.c)
     bool calibrated;  // VK_EXT_calibrated_timestamps (the profiler aligns GPU timestamps to the CPU clock)
     bool nv_checkpoints;  // VK_NV_device_diagnostic_checkpoints: where the GPU was when it was lost (exec.c ck_mark)
     bool feat_aniso;  // samplerAnisotropy (Video > Anisotropic filtering)
@@ -67,6 +68,7 @@ typedef struct {
     bool amd_proprietary;      // the driver is AMD's own (Windows; textures.c's cube-compatible rule, #59)
     bool amd_sc;               // ... with its own shader compiler, not LLPC (RX 6000 and older: spirv.c, precompile.c)
     bool moltenvk;             // the driver is MoltenVK (macOS, on Metal: strict output types, no integer blending)
+    bool nvidia;               // ... NVIDIA's own (its pipeline cache data: device.c vk_precompiled_answered)
     bool cache_lock;           // the pipeline cache's copy never overlaps a pipeline being made (device.c, Intel, #1587)
     bool render_lock;          // (testing) no pipeline made while a pass begins (SAVAGEWIND_VK_RENDER_LOCK, #1554)
     bool dummy_depth;          // passes without a depth target get a dummy one (dummy_depth.h, Intel's legacy driver, #1554)
@@ -159,6 +161,7 @@ typedef struct TexBackend {
     VkFormat view_fmt[2];    // (g_vk.lean_usage) the only formats its views may have; nview_fmt 0: any compatible one
     uint8_t nview_fmt;
     bool rt_noted, unlisted_noted;  // (logged once: drawn into as a large colour target, a view outside its list)
+    bool add_stencil;            // a depth image given a stencil the game's format has not (Accessibility > Outlines)
     bool r8dcc;                  // (opt r8_dcc) its view format list is r8_dcc's (textures.c create_image)
     bool no_r8dcc;               // (opt r8_dcc) never one: uploaded from guest memory, viewed in another format, drawn
                                  // into through a view of its blocks (kept when the image is made again)
@@ -168,6 +171,7 @@ typedef struct TexBackend {
     bool cleared_new;            // made zeroed (create_image): float, scaled and depth targets
     bool native_post;           // shader-identified bloom target: never inherit a scene scale
     bool hdr_upgraded;           // the game's linear 10-bit final image, made RGBA16F for HDR (hdr.c)
+    bool fg_alpha;               // made while the HUD's opacity was wanted in it (textures.c fg_alpha_now), upgraded or not
     uint8_t rs_group;            // RS_*: which output scale its allocation follows (textures.c)
     uint32_t guest_w;            // (RS_SHADOW: the guest width its scale is worked out from)
     uint64_t touched_frame, frame_cleared;
@@ -274,8 +278,9 @@ extern bool vk_tex_rt_scope;  // (exec.c begin_pass, opt r8_dcc) images made now
 // and device.c presents that instead of the clipped 8-bit copy.
 bool vk_hdr_targets_wanted(void);   // HDR not Off: the game's linear 10-bit final image is made RGBA16F
 bool vk_hdr_copy_skipped(void);     // (exec.c) the game's present copy into the 8-bit image was skipped this frame
-bool vk_hdr_game_enabled(void);     // the game's HDR picture: the swapchain is HDR10 and frame generation is off
+bool vk_hdr_game_enabled(void);     // the game's HDR picture: the swapchain is HDR10, with frame generation on or off
 bool vk_hdr_present_wanted(void);   // ... and this frame's present uses the float picture (not the boot picture)
+bool vk_fg_alpha_wanted(void);      // DLSS Frame Generation: the same without HDR, for the HUD's opacity in its alpha
 bool vk_hdr_output(void);           // the swapchain is HDR10
 const char *vk_hdr_output_name(void);  // "HDR10" or "SDR": the picture now on the swapchain
 void vk_hdr_nits(float *peak, float *game, float *ui);

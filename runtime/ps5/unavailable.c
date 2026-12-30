@@ -16,6 +16,9 @@
 
 const char *rt_version(void) { return SW_VERSION; }
 
+// The PS5 has its own benchmark runtime (runtime/benchmark_ps5.c) and never mutes sound for a desktop run.
+bool bench_muted(void) { return false; }
+
 // ---- save profiles (runtime/services/save_profiles.c, runtime/services/save_convert.c: desktop Saves tab and
 // Configuration). The PS5 title has no profile UI or direct-write access to its data root (D12: the storage broker
 // writes); fs.c and game_flags.c only need the session's save folder. Keep SAVAGEWIND_SAVE_DIR (tests) and the

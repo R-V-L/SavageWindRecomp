@@ -328,8 +328,10 @@ uint64_t plat_thread_cpu_ns_of(pthread_t th) { (void)th; return 0; }  // (no per
 void plat_init(void) {}
 bool plat_exe_path(char *buf, size_t size) { (void)buf; (void)size; return false; }
 void plat_exec(char *const argv[]) { (void)argv; fprintf(stderr, "PS5: exec is unavailable\n"); }
-PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log) {
-    (void)argv; (void)log_path; (void)append_log;
+uint64_t plat_memory_free(void) { return 0; }  // (not queried: the title's direct memory is managed by the heap)
+bool plat_same_program_running(void) { return false; }
+PlatProc plat_spawn(const char *const argv[], const char *log_path, bool append_log, bool background) {
+    (void)argv; (void)log_path; (void)append_log; (void)background;
     fprintf(stderr, "PS5: child processes are unavailable\n");
     return 0;
 }

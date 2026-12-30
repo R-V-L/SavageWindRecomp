@@ -3,6 +3,48 @@ static const Version versions[] = {
     {"1.9.0", "cd57b23fa4bbad65", true},
 };
 static const Site definitions[] = {
+    {"arabic_reader", "code", {
+        {
+            "f9400009 78402528 f9000009 2a0803e0 "
+            "d65f03c0"
+            , 0},
+    }},
+    {"arabic_print", "code", {
+        {
+            "f9001be5 aa0003f3 2d2903a9 94000000/fc000000 "
+            "1e204008 2d6903a1 2d418e62 8b36c708"
+            , -70},
+    }},
+    {"arabic_lines", "code", {
+        {
+            "f9001be5 aa0003f3 2d2903a9 94000000/fc000000 "
+            "1e204008 2d6903a1 2d418e62 8b36c708"
+            , -36},
+    }},
+    {"arabic_glyph", "code", {
+        {
+            "bd401a61 1e202820 bd001a60 94000451 "
+            "52800028 bd001a6c b900c7f9"
+            , 3},
+    }},
+    {"arabic_begin", "code", {
+        {
+            "f940aa68 910023e0 f9001fe8 94000000/fc000000 "
+            "f940b268 b4000008/ff00001f f940ba61"
+            , 3},
+    }},
+    {"arabic_end", "code", {
+        {
+            "910023e0 94000000/fc000000 910023e0 97ffb9ab "
+            "910023e0 94000000/fc000000 39c47268"
+            , 3},
+    }},
+    {"arabic_layouter", "code", {
+        {
+            "f90007f7 f90002c8 f9403a68 f900b2c8 "
+            "f9403e68 f900b6c8 b4000018/ff00001f"
+            , 3},
+    }},
     {"equip_set_open", "code", {
         {
             "f95b2663 f9427108 d63f0100 aa1303e0 "
@@ -656,6 +698,14 @@ static const Site definitions[] = {
             "94000000/fc000000 36000000/fff8001f f9404288 2d400500"
             , 0},
     }},
+    {"arrow_falls", "code", {
+        {
+            "f9403408 1e249001 bd400100 1e212000 "
+            "54000009/ff00001f f9400408 bd411c01 bd412002 "
+            "bd412403 bd43a504 1e243821 bd43b505 "
+            "bd43c506"
+            , 0},
+    }},
     {"glide_overspeed_dec_181c", "code", {
         {
             "f9403668 bd400101 1e213800 bd181e80"
@@ -744,6 +794,18 @@ static const Site definitions[] = {
             "94000000/fc000000 36000000/fff8001f 14000000/fc000000"
             , 0},
     }},
+    {"stale_actor_aimed", "code", {
+        {
+            "f9020a60 94000000/fc000000 36000000/fff8001f b9409268 "
+            "37400008/fff8001f f9420a69 f942066a eb0a013f"
+            , 0},
+    }},
+    {"stale_actor_last", "code", {
+        {
+            "f9412e68 f9020a7f f9000fa8 b4000008/ff00001f "
+            "910063a0 52800101 94000000/fc000000 7100081f"
+            , 0},
+    }},
     {"stale_actor_ai_msg", "code", {
         {
             "f942f834 3900501f f9400415 b4000015/ff00001f "
@@ -811,11 +873,36 @@ static const Site definitions[] = {
             "3c9983a0 94000000/fc000000 3cd883a6 1e2008c0"
             , 9},
     }},
+    {"as_trigger_wait", "code", {
+        {
+            "b4000000/ff00001f aa0003f4 94000000/fc000000 f942b280 "
+            "b4000000/ff00001f 90000008/9f00001f 90000009/9f00001f f9400108/ffc003ff "
+            "f9400129/ffc003ff 90000005/9f00001f"
+            , 3},
+    }},
+    {"climb_grip_still", "code", {
+        {
+            "bd49bd23 3dc017e5 3940b6a9 3d800be5 "
+            "2d538500 1e214002 1e202008 1e22cc02"
+            , 0},
+    }},
     {"snd_frame_floor", "code", {
         {
             "1e2c1001 1e212000 1e204c28 94000000/fc000000 "
             "b4000000/ff00001f bd415660 aa0003f4 7e21d800"
             , 0},
+    }},
+    {"snd_fade_frames", "code", {
+        {
+            "1e201900 1e3c1001 1e2c1002 91004260 "
+            "1e202008 1e21ac41 1e212800 1e380001"
+            , 0},
+    }},
+    {"fx_shader_step", "code", {
+        {
+            "52a7f00a bd402425 1e230c21 b900290a "
+            "2d059100 9101810a 1e210840 5e21d8a5"
+            , 4},
     }},
     {"gui_speed", "code", {
         {
@@ -977,6 +1064,12 @@ static const Site definitions[] = {
             "91003260 94000000/fc000000 bd400e60 0f016681 "
             "1e283800 1e212000 bd000e60 54000008/ff00001f"
             , 3},
+    }},
+    {"blss_step_ray", "code", {
+        {
+            "aa0003e3 f9422ce7/ffc003ff 9101a3e0 52800061 "
+            "528001e2 52801004 390003ff 2a1f03e5"
+            , 0},
     }},
     {"cook_great_success", "code", {
         {
@@ -1248,6 +1341,24 @@ static const Site definitions[] = {
             "aa1603e2 9a883000 90000008/9f00001f 91000108/ffc003ff"
             , 0},
     }},
+    {"placement_list_add", "code", {
+        {
+            "2940314b 6b0c017f 5400000a/ff00001f f940054c "
+            "710006ff 5400000b/ff00001f 7100057f aa0b03ed"
+            , 0},
+    }},
+    {"placement_unit", "code", {
+        {
+            "b942501b 2a0503f8 aa0403f5 b9400088 "
+            "aa0203f7 2a0103f6 aa0003f9 36180008/fff8001f"
+            , 0},
+    }},
+    {"placement_cells", "code", {
+        {
+            "94000000/fc000000 d10073a2 aa1803e0 aa1703e1 "
+            "94000000/fc000000 b9400328 7100011f 5400000c/ff00001f"
+            , 0},
+    }},
     {"placement_pool_size", "code", {
         {
             "aa1603e0 52800102 94000000/fc000000 2a1f03e1 "
@@ -1271,6 +1382,14 @@ static const Site definitions[] = {
         {
             "bd4172e9 aa1703e0 94000000/fc000000 1e202120 "
             "90000008/9f00001f 1e20cd20 bd000700"
+            , 6},
+    }},
+    {"grass_cut", "code", {
+        {
+            "bd401661 1e202028 54000009/ff00001f f9400668 "
+            "bd400100 bd400902 39406268 2d3e0ba0 "
+            "34000008/ff00001f bd401260 d10043a2 f94016a0 "
+            "b9400261"
             , 6},
     }},
     {"grass_blade_slots", "code", {
@@ -1323,6 +1442,12 @@ static const Site definitions[] = {
         {
             "14000000/fc000000 9ba9297c 910103e2 aa1503e0 "
             "78402f81 94000000/fc000000 1e202008 54000005/ff00001f"
+            , 0},
+    }},
+    {"tree_margin", "code", {
+        {
+            "1e2c29a1 1e212140 5400000d/ff00001f 394002e8 "
+            "910103e2 aa1503e0 52800023 121b7508"
             , 0},
     }},
     {"tree_ranges", "code", {
@@ -1404,6 +1529,120 @@ static const Site definitions[] = {
             "a940fbfd fc4207e8 d65f03c0"
             , 2},
     }},
+    {"arrow_stack_full", "code", {
+        {
+            "52000017 14000000/fc000000 aa1503e0 52800081 "
+            "2a1f03e2 94000000/fc000000 0b140008 7101911f"
+            , 0},
+    }},
+    {"bullet_time_ok", "code", {
+        {
+            "fc1d0fe8 a900fbfd f9000ff5 a9024ff4 "
+            "910023fd b94cec14 aa0003f3 b94cf815"
+            , 0},
+    }},
+    {"demo_skip_state", "code", {
+        {
+            "b9401268 51000509 7100113f 54000008/ff00001f "
+            "9000000a/9f00001f 9100014a/ffc003ff 1000000b/9f00001f 3869694c"
+            , 0},
+    }},
+    {"rain_slip", "code", {
+        {
+            "36000000/fff8001f 52b7f016 90000017/9f00001f b90013f6 "
+            "910043e1 910023e2 f94002f7/ffc003ff bd4017e0"
+            , 0},
+    }},
+    {"horse_warp", "code", {
+        {
+            "36000000/fff8001f 90000013/9f00001f 90000008/9f00001f 91000108/ffc003ff "
+            "f9400273/ffc003ff 90000014/9f00001f 910073a1 910023e2"
+            , 0},
+    }},
+    {"enemy_float_param", "code", {
+        {
+            "7100041f 540000e1 f9400288 aa1403e0 "
+            "f9402108 d63f0100 52800028 14000004"
+            , 6},
+    }},
+    {"enemy_lost_range", "code", {
+        {
+            "bd40d100 bd411101 bd40f102 94000000/fc000000 "
+            "36000000/fff8001f b9407e68 7100051f"
+            , 2},
+    }},
+    {"cryonis_break", "code", {
+        {
+            "51000508 b9003a68 94000000/fc000000 14000000/fc000000"
+            , 2},
+    }},
+    {"link_speed_run", "code", {
+        {
+            "1e28cc08 14000000/fc000000 90000008/9f00001f 91000108/ffc003ff "
+            "f9400108 b4000008/ff00001f b945c109 34000009/ff00001f"
+            , 0},
+    }},
+    {"link_speed_swim", "code", {
+        {
+            "1e204008 14000000/fc000000 90000001/9f00001f 91000021/ffc003ff "
+            "aa1303e0 94000000/fc000000 36000000/fff8001f b9605a68"
+            , 0},
+    }},
+    {"link_speed_climb", "code", {
+        {
+            "1e204008 7100051f 5400000b/ff00001f f9400268 "
+            "aa1303e0 f9442508 d63f0100 b4000000/ff00001f"
+            , 0},
+    }},
+    {"armor_resist_heat", "call", {
+        {
+            "94000000/fc000000 b9202a60 aa1303e0 94000000/fc000000 "
+            "aa1403e0 94000000/fc000000 b9202e60 aa1303e0"
+            , 0},
+    }},
+    {"armor_resist_cold", "call", {
+        {
+            "94000000/fc000000 b9202e60 aa1303e0 94000000/fc000000 "
+            "aa1403e0 94000000/fc000000 b9203260 aa1403e0"
+            , 0},
+    }},
+    {"armor_resist_fire", "call", {
+        {
+            "94000000/fc000000 b9203260 aa1403e0 94000000/fc000000 "
+            "b9203660 aa1403e0 94000000/fc000000 b9203a60"
+            , 0},
+    }},
+    {"armor_resist_ice", "call", {
+        {
+            "94000000/fc000000 b9203660 aa1403e0 94000000/fc000000 "
+            "b9203a60 aa1403e0 94000000/fc000000 b9203e60"
+            , 0},
+    }},
+    {"armor_resist_shock", "call", {
+        {
+            "94000000/fc000000 b9203a60 aa1403e0 94000000/fc000000 "
+            "b9203e60 aa1303e0 94000000/fc000000 aa1303e0"
+            , 0},
+    }},
+    {"armor_resist_lightning", "call", {
+        {
+            "94000000/fc000000 b9203e60 aa1303e0 94000000/fc000000 "
+            "aa1303e0 94000000/fc000000 aa1303e0 94000000/fc000000"
+            , 0},
+    }},
+    {"armor_fire_set", "code", {
+        {
+            "39400008 37200008/fff8001f b9603288 b9601689 "
+            "0b080128 52800049 7100091f 1a89b108"
+            , 0},
+    }},
+    {"armor_effects_update", "code", {
+        {
+            "d10303ff fd003be8 f90047f9 a907fbfd "
+            "a9095ff8 a90a57f6 a90b4ff4 9101e3fd "
+            "52800809"
+            , 0},
+    }},
     {"just_avoid_time_side_step", "code", {
         {
             "bd400120 b9184d14 bd184500 bd184900 "
@@ -1452,6 +1691,12 @@ static const Site definitions[] = {
             "f9401a68 bd400100 94000000/fc000000 f9400660 "
             "90000001/9f00001f 91000021/ffc003ff 94000000/fc000000 36000000/fff8001f"
             , 1},
+    }},
+    {"bow_slow_cost", "code", {
+        {
+            "7100553f 52801509 9a9f8129 f8696908 "
+            "bd41f100 94000000/fc000000 39710668 36280008/fff8001f"
+            , 4},
     }},
     {"battle_info_field", "code", {
         {
@@ -1907,6 +2152,41 @@ static const Site definitions[] = {
         {
             "90000008/9f00001f 91000108/ffc003ff f9400114 b4000014/ff00001f "
             "39427408 aa0003f3 36080008/fff8001f 91020260"
+            , 1},
+    }},
+    {"save_wait_end", "code", {
+        {
+            "aa1303e0 94000000/fc000000 528001a8 b9003e68 "
+            "14000000/fc000000"
+            , 0},
+    }},
+    {"save_wait_end_late", "code", {
+        {
+            "528001a8 b9003e68 14000000/fc000000"
+            , 1},
+    }},
+    {"save_wait_auto", "code", {
+        {
+            "aa1403e0 94000000/fc000000 52800168 b9003e68 "
+            "a9414ff4 a8c27bfd d65f03c0"
+            , 0},
+    }},
+    {"save_wait_auto_late", "code", {
+        {
+            "94000000/fc000000 52800168 b9003e68 a9414ff4 "
+            "a8c27bfd d65f03c0"
+            , 2},
+    }},
+    {"save_wait_manual", "code", {
+        {
+            "7976d268 37380008/fff8001f 37400008/fff8001f b9403261 "
+            "aa1403e0 94000000/fc000000 14000000/fc000000 94000000/fc000000"
+            , 0},
+    }},
+    {"save_wait_manual_late", "code", {
+        {
+            "52800048 b9003e68 a9414ff4 a8c27bfd "
+            "d65f03c0"
             , 1},
     }},
     {"actor_create", "call", {
@@ -2442,10 +2722,74 @@ static const Site definitions[] = {
             "b4000009/ff00001f f94002ca d1006301 d10013a2"
             , 1},
     }},
+    {"sensor_plus_get", "code", {
+        {
+            "f0008368 2a0003e1 b94c2100 17fff665 "
+            "f0008368 2a0003e1 b94c2500 17fff661 "
+            "f0008368 2a0003e1 b94c2900 17fff65d"
+            , 4},
+    }},
+    {"sensor_compendium_get", "code", {
+        {
+            "90008388 2a0003e1 b94c1100 17fff675 "
+            "f0008368 2a0003e1 b94c1500 17fff671 "
+            "f0008368 2a0003e1 b94c1900 17fff66d"
+            , 4},
+    }},
+    {"korok_picker_tick", "code", {
+        {
+            "a9be7bfd a9014ff4 910003fd d0007ca8 "
+            "aa0003f3 f944cd08 f9400100 97feebc6 "
+            "36000060"
+            , 0},
+    }},
+    {"korok_picker_open", "code", {
+        {
+            "a9be7bfd f9000bf3 910003fd aa0003f3 "
+            "94000000/fc000000 94000000/fc000000 34000000/ff00001f 2a0003e1"
+            , 0},
+    }},
+    {"korok_guides", "code", {
+        {
+            "f95b3a60 f9400008 f9406908 d63f0100 "
+            "90000016/9f00001f 910002d6/ffc003ff b94002c3 5286d708 "
+            "8b080274 910022c2 aa1403e0 2a1f03e1"
+            , 0},
+    }},
+    {"korok_guide_add", "call", {
+        {
+            "94000000/fc000000 b94032c3 9100e2c2 aa1403e0 "
+            "14000000/fc000000 90000016/9f00001f 910002d6/ffc003ff b94002c3"
+            , 0},
+    }},
+    {"korok_guide_sensor", "call", {
+        {
+            "94000000/fc000000 90000008/9f00001f 91000108/ffc003ff f9400108 "
+            "b9402909 f9401908 7100b13f 52802c09 "
+            "9a9f8129 f8696913 94000000/fc000000 b4000013/ff00001f "
+            "f9400268 aa0003e1 aa1303e0 f9400908 "
+            "d63f0100 36000000/fff8001f aa1303e0 f9400bf3 "
+            "a8c27bfd 14000000/fc000000"
+            , 21},
+    }},
     {"korok_radar_begin", "code", {
         {
             "b9405c08 7100011f 5400004d d65f03c0 "
             "d10303ff 6d0433ed f90043f9"
+            , 0},
+    }},
+    {"korok_actor_get", "code", {
+        {
+            "d0008189 aa0003e8 f9423d29 f9400120 "
+            "b5000040 d65f03c0 d0008389 b9491122 "
+            "36000061 aa0803e1 14001575 aa0803e1 "
+            "14001582"
+            , 0},
+    }},
+    {"korok_actor_set", "code", {
+        {
+            "d0008388 2a0103e2 b9491101 17ffff91 "
+            "d0008388 2a0003e1 b9491100 17ffffc1"
             , 0},
     }},
     {"korok_panel_focus", "code", {
@@ -2456,10 +2800,10 @@ static const Site definitions[] = {
     }},
     {"korok_panel_select", "code", {
         {
-            "54000060 d65f03c0 14000088 14000001 "
-            "a9bc7bfd a9015ff8 a90257f6 a9034ff4 "
-            "910003fd f9409413 aa0103f5 aa0003f4"
-            , 4},
+            "f9409408 b40000c8 b940c108 7100891f "
+            "54000080 7100a91f 54000060 d65f03c0 "
+            "14000088 14000001"
+            , 0},
     }},
     {"korok_panel_set_text", "call", {
         {
@@ -2472,6 +2816,14 @@ static const Site definitions[] = {
             "b0008240 9124c000 910023e1 a900a3f6 "
             "910063e2 9402ca6c f940ca68"
             , 1},
+    }},
+    {"korok_shrine_mode", "code", {
+        {
+            "d100c3ff a9017bfd f90013f3 910043fd "
+            "52871588 2a0103f3 b938a81f 8b080008 "
+            "39400109 34000069 52800029 3900b109 "
+            "2a1f03e0"
+            , 0},
     }},
     {"korok_slate_state", "ref", {
         {
@@ -2509,8 +2861,10 @@ static const Site definitions[] = {
     }},
 };
 static const std::vector<std::vector<std::string>> optional_groups = {
+    {"sensor_plus_get", "sensor_compendium_get"},
+    {"arabic_reader", "arabic_print", "arabic_lines", "arabic_glyph", "arabic_begin", "arabic_end", "arabic_layouter"},
     {"equip_set_open", "equip_set_layout_equip", "equip_set_layout_remove", "equip_set_text_equip", "equip_set_text_remove", "equip_set_choose", "equip_set_answer", "pouch_equip_armor", "armor_series", "inventory_equip_preview", "inventory_preview_owner"},
-    {"korok_radar_begin", "korok_radar_update", "korok_search", "korok_search_npc", "korok_search_linked", "korok_panel_focus", "korok_panel_select", "korok_panel_set_text", "korok_panel_messages", "korok_slate_state"},
+    {"korok_radar_begin", "korok_radar_update", "korok_search", "korok_search_npc", "korok_search_linked", "korok_panel_focus", "korok_panel_select", "korok_picker_tick", "korok_panel_set_text", "korok_panel_messages", "korok_slate_state", "korok_shrine_mode", "korok_actor_get", "korok_actor_set", "korok_picker_open", "korok_guides", "korok_guide_add", "korok_guide_sensor"},
     {"native_history_tick", "native_history_focus", "native_history_mode", "native_history_open", "native_history_pick", "native_history_button", "native_history_accept"},
     {"history_pause_poll", "history_title_update", "history_slot_info", "history_save_manager", "history_dialog_row", "history_dialog_slot", "history_dialog_done", "history_dialog_confirmed"},
     {"ui_layout_draw", "ui_layout_native", "ui_layout_pane"},
@@ -2522,14 +2876,18 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"opt_two_redraw", "opt_two_select", "opt_two_state", "opt_two_decide", "opt_two_after", "opt_two_row_state", "opt_two_update_control", "opt_two_initial_control", "opt_two_left", "opt_two_right", "opt_two_text", "opt_two_help", "opt_two_pane_calc"},
     {"lookat_update"},
     {"cook_great_success"},
+    {"blss_step_ray"},
     {"gyro_scene_actor"},
     {"surf_contact", "surf_boost_remove", "surf_jump_request"},
-    {"stale_actor_helper", "stale_actor_helper2", "stale_actor_kind", "stale_actor_target", "stale_actor_flag", "stale_actor_flag2", "stale_actor_flag3", "stale_actor_flag4", "stale_actor_ai_msg"},
+    {"stale_actor_helper", "stale_actor_helper2", "stale_actor_kind", "stale_actor_target", "stale_actor_flag", "stale_actor_flag2", "stale_actor_flag3", "stale_actor_flag4", "stale_actor_ai_msg", "stale_actor_aimed", "stale_actor_last"},
     {"quick_menu_capture_alpha"},
     {"cjk_font_size", "cjk_font_bin", "cjk_font_quad", "cjk_font_evict_width", "cjk_font_evict_prev", "cjk_font_evict_tail"},
     {"kf_angle"},
     {"demo_move_arrive"},
+    {"as_trigger_wait"},
+    {"climb_grip_still"},
     {"rail_point_radius"},
+    {"fx_shader_step"},
     {"phys_tick", "phys_tick_mt", "phys_motion_tick", "phys_motion_tick_c"},
     {"yaz0_stream", "yaz0_stream_ret"},
     {"pc_map_focus", "pc_map_focus_target", "pc_map_focus_now"},
@@ -2547,19 +2905,25 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"traverse_scale", "traverse_scale_default"},
     {"placement_pool_take"},
     {"placement_list_a", "placement_list_b", "placement_list_made", "placement_mass_units", "placement_mass_heap", "placement_pool_size"},
+    {"placement_list_add"},
+    {"placement_cells"},
+    {"placement_unit"},
     {"traverse_entry", "byml_get_string", "byml_sstr_vt"},
     {"grass_range", "grass_fade_blades", "grass_fade_quads"},
+    {"grass_cut"},
     {"grass_blade_slots", "grass_blade_cap_a", "grass_blade_cap_b", "grass_blade_cap_c", "grass_blade_cap_c_max", "grass_blade_lateral_near", "grass_blade_lateral_far"},
     {"tree_ranges"},
+    {"tree_margin"},
     {"tree_start"},
     {"act_hold", "act_trig", "act_masks"},
     {"pouch_remove_arrows"},
+    {"arrow_falls"},
     {"stamps_load", "stamps_loaded", "stamps_store", "stamps_free", "stamp_add", "stamps_icons", "stamp_icon", "stamps_view", "stamp_next", "stamps_left", "stamps_max", "stamps_text", "stamps_text_max"},
     {"amiibo_new_day", "amiibo_touched"},
     {"no_wear_store"},
     {"no_wear_hit", "no_wear_ret"},
     {"link_life_store", "link_life_tick"},
-    {"stamina_store"},
+    {"stamina_store", "bow_slow_cost"},
     {"just_avoid_time_side_step", "just_avoid_time_back_jump"},
     {"guard_just_enter", "guard_just_calc", "guard_just_window"},
     {"guard_just_read"},
@@ -2567,11 +2931,23 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"camera_squat_idle", "camera_enter_start", "camera_exit_finished", "camera_exit_active", "camera_leave"},
     {"horse_crash", "horse_stop_check"},
     {"horse_ride", "horse_stick_scale", "horse_play_rate"},
+    {"arrow_stack_full"},
+    {"bullet_time_ok"},
+    {"demo_skip_state"},
+    {"rain_slip"},
+    {"enemy_float_param", "enemy_lost_range"},
+    {"horse_warp"},
+    {"cryonis_break"},
+    {"link_speed_run", "link_speed_swim", "link_speed_climb"},
+    {"armor_resist_heat", "armor_resist_cold", "armor_resist_fire", "armor_resist_ice", "armor_resist_shock", "armor_resist_lightning", "armor_fire_set", "armor_effects_update"},
     {"tp_gate"},
     {"title_version_text_a", "title_version_text_b"},
     {"item_tick", "pouch_item_get", "pouch_mgr"},
     {"pouch_item_get_one"},
     {"pouch_item_remove"},
+    {"save_wait_end", "save_wait_end_late"},
+    {"save_wait_auto", "save_wait_auto_late"},
+    {"save_wait_manual", "save_wait_manual_late"},
     {"autosave_request", "save_mgr"},
     {"actor_create", "actor_creator", "actor_create_heap", "inst_params_vt", "inst_params_init", "inst_params_add", "inst_params_add_string"},
     {"horse_cam_lr"},
@@ -2605,6 +2981,13 @@ static const char *const opt_two_sites[] = {
 };
 static const std::map<std::string, std::map<std::string, U>> known = {
     {"1.9.0", {
+        {"arabic_reader", 0x700001a064ULL},
+        {"arabic_print", 0x700001ddf0ULL},
+        {"arabic_lines", 0x700001de78ULL},
+        {"arabic_glyph", 0x700001e3f0ULL},
+        {"arabic_begin", 0x7000031110ULL},
+        {"arabic_end", 0x70000311b0ULL},
+        {"arabic_layouter", 0x700002f29cULL},
         {"cjk_font_size", 0x7000017d40ULL},
         {"cjk_font_bin", 0x7000017d78ULL},
         {"cjk_font_quad", 0x7000017f78ULL},
@@ -2781,6 +3164,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"weather_forecast_publish", 0x70014294a8ULL},
         {"weather_hud_refresh", 0x7000ddc7acULL},
         {"arrow_fall_gravity", 0x70005ee734ULL},
+        {"arrow_falls", 0x70005efe10ULL},
         {"glide_overspeed_dec_181c", 0x7000c866f0ULL},
         {"glide_overspeed_dec_1824", 0x7000c867b4ULL},
         {"glide_overspeed_add_181c", 0x7000c86718ULL},
@@ -2797,8 +3181,12 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"stale_actor_flag3", 0x700120c80cULL},
         {"stale_actor_flag4", 0x700120c830ULL},
         {"stale_actor_ai_msg", 0x7000bbb670ULL},
+        {"stale_actor_aimed", 0x7000b331d4ULL},
+        {"stale_actor_last", 0x7000b330d0ULL},
         {"phys_solver_steps", 0x700156f930ULL},
         {"demo_move_arrive", 0x7000c711dcULL},
+        {"as_trigger_wait", 0x700077cb64ULL},
+        {"climb_grip_still", 0x70011d9f74ULL},
         {"rail_point_radius", 0x7000c89d4cULL},
         {"kf_angle", 0x70012d57fcULL},
         {"phys_tick", 0x70000f5e20ULL},
@@ -2806,6 +3194,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"phys_motion_tick", 0x700011f95cULL},
         {"phys_motion_tick_c", 0x70001207ccULL},
         {"snd_frame_floor", 0x7001551004ULL},
+        {"snd_fade_frames", 0x7001334c64ULL},
+        {"fx_shader_step", 0x7000050b88ULL},
         {"persp_matrix", 0x7000eb4a50ULL},
         {"persp_matrix_offset", 0x7000eb4a58ULL},
         {"persp_unproject_y", 0x7000eb4b28ULL},
@@ -2835,6 +3225,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"cook_great_success", 0x7000cfe9e0ULL},
         {"event_flow", 0x70000a57a0ULL},
         {"enemy_regen", 0x70010cbc5cULL},
+        {"blss_step_ray", 0x7000c95f60ULL},
         {"cam_stick", 0x7000d57fe0ULL},
         {"cam_stick_end", 0x7000d5801cULL},
         {"horse_cam_lr", 0x7000c29000ULL},
@@ -2858,10 +3249,14 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"placement_list_made", 0x700153dba0ULL},
         {"placement_mass_units", 0x700153dd58ULL},
         {"placement_mass_heap", 0x700153a2e4ULL},
+        {"placement_list_add", 0x7001545888ULL},
+        {"placement_unit", 0x700153ba14ULL},
+        {"placement_cells", 0x7000b16424ULL},
         {"placement_pool_size", 0x70010abf8cULL},
         {"byml_get_string", 0x700128d8b4ULL},
         {"byml_sstr_vt", 0x7001bc32b8ULL},
         {"grass_range", 0x70013ad8b0ULL},
+        {"grass_cut", 0x7001493d9cULL},
         {"grass_fade_blades", 0x70013a85d0ULL},
         {"grass_fade_quads", 0x70013baa5cULL},
         {"grass_blade_slots", 0x70013a7230ULL},
@@ -2873,6 +3268,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"grass_blade_lateral_far", 0x70013a8f20ULL},
         {"tree_ranges", 0x70013c94acULL},
         {"tree_start", 0x700122d9f4ULL},
+        {"tree_margin", 0x700122dfa4ULL},
         {"game_heap_size", 0x700000071cULL},
         {"game_root_heap_size", 0x7000c617c0ULL},
         {"game_fixed_heap_size", 0x700131aef8ULL},
@@ -2930,6 +3326,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"guard_just_window", 0x7000c77e64ULL},
         {"guard_just_read", 0x7000cec48cULL},
         {"sprint_cost", 0x7000c84854ULL},
+        {"bow_slow_cost", 0x7000cd2aecULL},
         {"sprint_press_cost", 0x7000c848a0ULL},
         {"battle_info_field", 0x7001345060ULL},
         {"battle_info_b", 0x700133dcacULL},
@@ -2944,6 +3341,25 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"horse_ride", 0x70006afe60ULL},
         {"horse_stick_scale", 0x70006b1cf4ULL},
         {"horse_play_rate", 0x70006b218cULL},
+        {"arrow_stack_full", 0x7000d913ecULL},
+        {"bullet_time_ok", 0x7000cda080ULL},
+        {"demo_skip_state", 0x7000d0a2e4ULL},
+        {"rain_slip", 0x70011d9a9cULL},
+        {"horse_warp", 0x70011c3a90ULL},
+        {"enemy_float_param", 0x70014fdb08ULL},
+        {"enemy_lost_range", 0x70007a3a4cULL},
+        {"cryonis_break", 0x7000b2e7c4ULL},
+        {"link_speed_run", 0x7000cd743cULL},
+        {"link_speed_swim", 0x7000cd74dcULL},
+        {"link_speed_climb", 0x7000cd7518ULL},
+        {"armor_resist_heat", 0x70011769a0ULL},
+        {"armor_resist_cold", 0x7001176be8ULL},
+        {"armor_resist_fire", 0x7001176ad0ULL},
+        {"armor_resist_ice", 0x7001176d00ULL},
+        {"armor_resist_shock", 0x7001176e18ULL},
+        {"armor_resist_lightning", 0x7001176f40ULL},
+        {"armor_fire_set", 0x7000ce9b38ULL},
+        {"armor_effects_update", 0x7000cda1dcULL},
         {"item_tick", 0x7000cc4c3cULL},
         {"pouch_item_get", 0x7000d921bcULL},
         {"pouch_item_get_one", 0x7000d92e3cULL},
@@ -2951,6 +3367,12 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"pouch_mgr", 0x7001e18570ULL},
         {"autosave_request", 0x7000d4b2ccULL},
         {"save_mgr", 0x7001e166e8ULL},
+        {"save_wait_end", 0x7000d4bc18ULL},
+        {"save_wait_end_late", 0x7000d4bc24ULL},
+        {"save_wait_auto", 0x7000d4bfe4ULL},
+        {"save_wait_auto_late", 0x7000d4bff0ULL},
+        {"save_wait_manual", 0x7000d4bcacULL},
+        {"save_wait_manual_late", 0x7000d4bcf0ULL},
         {"actor_create", 0x7001535b10ULL},
         {"actor_creator", 0x7001e95430ULL},
         {"actor_create_heap", 0x7001e14cd8ULL},

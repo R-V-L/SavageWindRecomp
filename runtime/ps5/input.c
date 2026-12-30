@@ -847,6 +847,9 @@ const char *SDL_GetGamepadName(SDL_Gamepad *gamepad) { return gamepad ? "DualSen
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad) {
     return gamepad ? SDL_GAMEPAD_TYPE_PS5 : SDL_GAMEPAD_TYPE_UNKNOWN;
 }
+SDL_JoystickConnectionState SDL_GetGamepadConnectionState(SDL_Gamepad *gamepad) {
+    return ours(gamepad) ? SDL_JOYSTICK_CONNECTION_WIRED : SDL_JOYSTICK_CONNECTION_INVALID;
+}
 SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID id) {
     return g_pad.present && id == g_pad.id ? SDL_GAMEPAD_TYPE_PS5 : SDL_GAMEPAD_TYPE_UNKNOWN;
 }
@@ -906,6 +909,18 @@ bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, uint16_t low, uint16_t high, uint32
     g_pad.rumble_until_ns = milliseconds ? plat_now_ns() + milliseconds * 1000000ull : 0;
     if (large == g_pad.rumble[0] && small == g_pad.rumble[1]) return true;
     return rumble_send(large, small, "");
+}
+
+bool SDL_SendGamepadEffect(SDL_Gamepad *gamepad, const void *data, int size) {
+    (void)data; (void)size;
+    if (!ours(gamepad)) { ps5_sdl_error("the DualSense is not connected"); return false; }
+    ps5_sdl_error("DualSense effects are unavailable on the PS5 title");
+    return false;
+}
+bool SDL_SetGamepadLED(SDL_Gamepad *gamepad, Uint8 red, Uint8 green, Uint8 blue) {
+    (void)red; (void)green; (void)blue;
+    if (!ours(gamepad)) { ps5_sdl_error("the DualSense is not connected"); return false; }
+    return true;  // (the PS5's system lightbar follows the player's profile)
 }
 
 // ---- keyboard names (bindings.c: savagewind.ini's bind_key_* lines and the Controls labels). SDL 3.4's names and

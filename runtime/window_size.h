@@ -41,14 +41,22 @@ void windisplay_name(const WinDisplay *d, int n, const char *primary, char *buf,
 
 // Main thread (the window loop): read the window's display again when it changed; apply the setting to the window
 // (and move it to the display the setting picks). winsize_start_display: the display to make the window on (an
-// SDL_DisplayID; 0 the primary), after winsize_refresh(NULL).
+// SDL_DisplayID; 0 the primary), after winsize_refresh_start.
+// winsize_refresh_start: before the window is made, only the displays there are and the desktop size of the window's. Its
+// modes can take a quarter of a second, and SDL reads them again once there is a window: winsize_apply reads them for the
+// game, and Configuration after its first pictures (#1933).
+void winsize_refresh_start(void);
 void winsize_refresh(void *sdl_window);
 void winsize_apply(void *sdl_window);
 unsigned winsize_start_display(void);
 
 // Savage Wind Configuration's window (runtime/ui/launcher.mm): while on, winsize_apply makes the window a window of
 // Configuration's size, never fullscreen, whatever Video says; off (Play), the next winsize_apply puts the game's back.
+// Its size and whether it is maximized are the player's from the last time (g_settings.config_w, config_h, config_max).
 // winsize_config_size: that size in points on a display (0: no display known), and the smallest it may be resized to.
 void winsize_config_mode(bool on);
 bool winsize_config_active(void);
 void winsize_config_size(unsigned display, int *w, int *h, int *min_w, int *min_h);
+// Once per frame of Configuration: puts the size the player gave the window into g_settings once it has been still for
+// a second (now: at once, as it closes). True: g_settings changed, to be saved.
+bool winsize_config_note(void *sdl_window, bool now);

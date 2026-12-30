@@ -65,12 +65,22 @@
 
 // Optional helpers are zero when their complete feature group was not found.
 #define GAME_SITES_OPTIONAL(X) \
+    X(sensor_plus_get) \
+    X(sensor_compendium_get) \
+    X(korok_picker_tick) \
+    X(korok_picker_open) \
+    X(korok_guides) \
+    X(korok_guide_add) \
+    X(korok_guide_sensor) \
     X(korok_radar_begin) \
     X(korok_panel_focus) \
     X(korok_panel_select) \
     X(korok_panel_set_text) \
     X(korok_panel_messages) \
     X(korok_slate_state) \
+    X(korok_actor_get) \
+    X(korok_actor_set) \
+    X(korok_shrine_mode) \
     X(korok_radar_update) \
     X(korok_search) \
     X(korok_search_npc) \
@@ -125,6 +135,7 @@
     X(actor_link_alive) \
     X(pouch_cleanup) \
     X(player_actor) \
+    X(armor_effects_update) \
     X(quick_drop_trash_prohibited) \
     X(quick_drop_actor_method) \
     X(actor_info) \
@@ -159,6 +170,7 @@
     X(replace_toast_start) \
     X(replace_toast_vtable) \
     X(replace_weapon_modifier) \
+    X(arabic_reader) \
     X(screen_state)           /* field: a UI screen's open state byte (0 closed, 1 opening, 2 open, 3 closing; 1.9.0 +0xfe) */
 
 typedef struct {

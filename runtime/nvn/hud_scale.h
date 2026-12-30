@@ -132,9 +132,10 @@ static inline void hud_scale_matrix(float *m, float s, float ax, float ay) {
     }
 }
 
-// A scissor's position and length in pixels, on one axis of a screen centred at c
-static inline void hud_scale_span(double *pos, double *len, double c, double edge, float s) {
-    double a = c + hud_anchor((float)(*pos + *len / 2 - c), (float)edge);
+// A scissor's position and length in pixels, on one axis of a screen centred at c. moved: how far HUD at edges has
+// already taken it; the panes shrink to their 16:9 edge first and move after, so its anchor moves with it.
+static inline void hud_scale_span(double *pos, double *len, double c, double edge, float s, double moved) {
+    double a = c + moved + hud_anchor((float)(*pos + *len / 2 - moved - c), (float)edge);
     *pos = a + (*pos - a) * s;
     *len *= s;
 }
@@ -214,10 +215,11 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
 // (HUD_MARKERS: MainScreen3D, the names and markers over the world's people; HUD_BUBBLES: Message3D_00, what people say
-// over their heads; HUD_MIRROR, HUD_MAP, HUD_MINIMAP, HUD_FLIP: Mirrored world, ui_layout.c ui_mirror_marker;
+// over their heads; HUD_MIRROR, HUD_MAP, HUD_MINIMAP, HUD_FLIP, HUD_TURN: Mirrored world, ui_layout.c ui_mirror_marker;
 // HUD_LIST_MASK: the background drawn back over the ends of a shop's list, ui_layout.c ui_shop_part)
 enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200, HUD_MARKERS = 0x400, HUD_BUBBLES = 0x800,
-       HUD_MIRROR = 0x1000, HUD_MAP = 0x2000, HUD_MINIMAP = 0x4000, HUD_FLIP = 0x8000, HUD_LIST_MASK = 0x10000 };
+       HUD_MIRROR = 0x1000, HUD_MAP = 0x2000, HUD_MINIMAP = 0x4000, HUD_FLIP = 0x8000, HUD_LIST_MASK = 0x10000,
+       HUD_TURN = 0x20000 };
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }
@@ -230,8 +232,8 @@ static inline int hud_group_ay(unsigned kind) { return (int)(kind >> 7 & 3) - 1;
 // pane of it moves by -2 x anchor, in the layer's view, before the other HUD changes (wide view's world_pos too, which
 // scales the moved translation as it does the game's). The HUD layers' projection is 40 degrees at 16:9, x = HUD_M00 x
 // / -z: a matrix with it in it (text: projection x view) moves by HUD_M00 x dx, a pane's view (3 x 4 rows) by dx.
-// The full world map's markers (AppMap's, the layout's scope marked HUD_MAP) the same way, about the screen's centre
-// where exec.c flips the map's terrain, and only over a frame's terrain that was flipped. The HUD minimap's (AppMap's
+// The full world map's markers (AppMap's, the layout's scope marked HUD_MAP) the same way, about the centre of
+// the map's terrain, which exec.c draws flipped, and only over a frame's terrain that was flipped. The HUD minimap's (AppMap's
 // in play, HUD_MINIMAP) about the minimap's centre instead, where exec.c flips its terrain capture: the anchor less the
 // centre.
 #define HUD_M00 (2.7474774f * 9.0f / 16.0f)
@@ -239,6 +241,11 @@ static inline uint64_t hud_anchor_bits(float x) { uint32_t u; memcpy(&u, &x, 4);
 static inline float hud_anchor_float(uint64_t bits) { uint32_t u = (uint32_t)bits; float x; memcpy(&x, &u, 4); return x; }
 static inline float hud_mirror_dx(float anchor) { return -2 * anchor; }
 static inline void hud_mirror_view(float *v, float dx) { v[3] += dx; }
+// (the minimap's north mark: at its mirrored place about the centre and turned the other way, its letter not reversed)
+static inline void hud_mirror_turn(float *v, float centre) {
+    v[1] = -v[1], v[2] = -v[2], v[3] = 2 * centre - v[3];
+    v[4] = -v[4], v[8] = -v[8];
+}
 static inline void hud_mirror_matrix(float *m, float dx) { m[3] += HUD_M00 * dx; }
 // On windows wider than 16:9 (shape > 1), outer horizontal anchors move from the 16:9 edge (1/shape) to the window edge (1)
 static inline float hud_edge_dx(float ax, float edge_x, float shape) {

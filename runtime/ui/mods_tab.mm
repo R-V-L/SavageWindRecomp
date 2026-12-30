@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "mods_tab.h"
 #include "option_rows.h"
+#include "ui_theme.h"
 
 extern "C" {
 #include "../mods.h"
@@ -236,8 +237,7 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
                "Mods are made by other people, not by Savage Wind. We don't check, test or support them, and we aren't "
                "responsible for what they do, including if they break the game or your saves. Back up your saves "
                "before trying one, and turn mods off before reporting a bug: a report of a bug a mod causes is closed right "
-               "away. Savage Wind releases never include mods; "
-               "in the future we may suggest some we've found to play well with Savage Wind.",
+               "away. Savage Wind releases never include mods.",
                true);
     if (g_list.count == 0 && swmm.empty()) {
         opt_disable_next();
@@ -335,6 +335,27 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
         }
     }
 
+    // Versions of Savage Wind other people make, each a program of its own (Configuration only). Only links: nothing of
+    // them is downloaded or started from here.
+    if (!in_game) {
+        static const struct { const char *name, *what, *page; } k_community[] = {
+            {"BOTW VR Recomp",  // (i18n-skip: its name)
+             "Play in PC VR, with motion controls, in first or third person. By guideahon.",
+             "https://github.com/guideahon/BOTW-VR-RECOMP"},  // (i18n-skip: a URL)
+            {"Savage Wind Co-op",  // (i18n-skip: its name)
+             "Play online with up to 8 players, or in split screen. By Jaumjvrs.",
+             "https://github.com/Jaumjvrs/SavageWind-Coop"},  // (i18n-skip: a URL)
+        };
+        opt_section("Made by the community");
+        for (const auto &c : k_community) {
+            std::string desc = std::string(tr(c.what)) + "\n\n" +
+                               tr("A version of Savage Wind made by someone else, with its own download. It can be behind "
+                                  "the latest Savage Wind. Report its problems on its own page. Selecting it opens that "
+                                  "page.");
+            if (opt_action(c.name, tr("Experimental"), desc.c_str(), false)) SDL_OpenURL(c.page);
+        }
+    }
+
     // game_memory_mb (runtime/kernel.c kernel_memory_setup): the game's heap at 6144 MB instead of its own 3120, read
     // once when the game starts. Off by default; under 12 GB of RAM it can only be turned off.
     opt_section("HD texture packs");
@@ -349,6 +370,18 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
                                  "Takes effect the next time the game starts.")) {
             g_settings.game_memory_mb = more ? 6144 : 0;
             settings_save();
+        }
+        // (left on from a pack since taken out, or turned on hoping for more speed: it only takes RAM the
+        // PC may be short of, #1961)
+        if (!in_game && !opt_section_collapsed() && more && !env && !g_list.enabled_count &&
+            (swmm.empty() || !g_settings.swmm_mods)) {
+            float pad = ImGui::GetFontSize() * 32 / 34;  // (where the rows' labels start)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - pad);
+            ImGui::PushStyleColor(ImGuiCol_Text, UI_YELLOW);
+            ImGui::TextUnformatted(tr("No mod is on. Without an HD texture pack this only uses about 3 GB more RAM."));
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
         }
     }
 

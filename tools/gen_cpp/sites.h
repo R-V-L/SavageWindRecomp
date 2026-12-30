@@ -11,7 +11,7 @@ struct Version {
 };
 struct Pattern {
     const char *text;
-    unsigned at;
+    int at;
 };
 struct Site {
     const char *name, *kind;
@@ -157,8 +157,10 @@ struct Main {
                         break;
                 }
             }
-            if (hits == 1)
-                return {target(kind, match + 4 * pattern.at), 1};
+            if (hits == 1) {
+                int64_t at = (int64_t)match + 4ll * pattern.at;
+                return {target(kind, U(at)), 1};
+            }
         }
         return {std::nullopt, hits};
     }

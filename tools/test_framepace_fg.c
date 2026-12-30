@@ -77,3 +77,9 @@ void gamelib_sync(void) {}
 void freecam_frame(void) {}
 bool freecam_active(void) { return false; }
 float assists_speed_scale(float ratio, bool active) { (void)active; return ratio; }
+const char *g_game_version;
+bool vk_present_tears(void) { return false; }
+bool magnesis_holding(void) { return false; }
+bool game_place_interior(void) { return false; }
+void game_opt_tick(void) {}
+void actor_patch_tick(void) {}

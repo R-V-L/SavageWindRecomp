@@ -121,6 +121,9 @@ def node_kind(n):
             return 'uint64_t'
         if isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
             return 'std::string'
+        if isinstance(n.value, ast.Tuple) and n.value.elts and \
+                all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in n.value.elts):
+            return 'std::string'
         return 'uint64_t'
     if isinstance(n, ast.Attribute):
         if n.attr in ('target',):
@@ -169,8 +172,8 @@ for call in ast.walk(tree):
     params = [a.arg for a in target.args.args]
     args = list(call.args)
     if params and params[0] == 'gen':
-        if args and isinstance(args[0], ast.Name) and args[0].id == 'gen':
-            args = args[1:]
+        if args:
+            args = args[1:]  # (the generator: gen in a helper, or g in a PATCHES lambda)
         params = params[1:]
     for i, arg in enumerate(args):
         if i < len(params):
@@ -283,6 +286,9 @@ def expr(n):
             return 'ctx.sites.at(' + expr(n.slice) + ')'
         if isinstance(n.value, ast.Constant) and n.value.value == 'XY':
             return 'std::string(1, "XY"[' + expr(n.slice) + '])'
+        if isinstance(n.value, ast.Tuple) and n.value.elts and \
+                all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in n.value.elts):
+            return '(std::vector<std::string>{' + ', '.join(expr(e) for e in n.value.elts) + '}[' + expr(n.slice) + '])'
         raise ValueError(ast.dump(n))
     if isinstance(n, ast.Call):
         if isinstance(n.func, ast.Name):

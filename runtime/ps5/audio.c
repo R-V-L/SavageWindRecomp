@@ -378,3 +378,27 @@ void SDL_DestroyAudioStream(SDL_AudioStream *stream) {
     free(stream->ring);
     free(stream);
 }
+
+// The small SDL audio surface runtime/audio_out.c and the DualSense helpers use on the PS5.
+const char *SDL_GetCurrentAudioDriver(void) { return "ps5"; }
+const char *SDL_GetAudioDeviceName(SDL_AudioDeviceID id) {
+    return id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK || id == AUDIO_DEVICE_ID ? "PS5 Audio Out" : NULL;
+}
+SDL_AudioDeviceID *SDL_GetAudioPlaybackDevices(int *count) {
+    if (count) *count = 1;
+    SDL_AudioDeviceID *ids = malloc(sizeof *ids);
+    if (ids) *ids = AUDIO_DEVICE_ID;
+    else if (count) *count = 0;
+    return ids;
+}
+bool SDL_QuitSubSystem(uint32_t flags) { (void)flags; return true; }  // (AudioOut stays open for the process)
+uint32_t SDL_WasInit(uint32_t flags) { return flags == SDL_INIT_AUDIO && g.state == 1 ? SDL_INIT_AUDIO : 0; }
+bool SDL_SetAudioStreamFormat(SDL_AudioStream *stream, const SDL_AudioSpec *src, const SDL_AudioSpec *dst) {
+    (void)dst;
+    if (!stream || !src) return false;
+    lock();
+    bool same = stream->spec.format == src->format && stream->spec.channels == src->channels && stream->spec.freq == src->freq;
+    unlock();
+    if (!same) ps5_sdl_error("PS5 audio streams keep the format they were opened with");
+    return same;
+}

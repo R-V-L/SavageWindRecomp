@@ -27,8 +27,18 @@ typedef struct { SDL_AudioFormat format; int channels; int freq; } SDL_AudioSpec
 typedef struct SDL_AudioStream SDL_AudioStream;
 typedef void (*SDL_AudioStreamCallback)(void *, SDL_AudioStream *, int, int);
 bool SDL_InitSubSystem(uint32_t flags);
+bool SDL_QuitSubSystem(uint32_t flags);
+uint32_t SDL_WasInit(uint32_t flags);
+const char *SDL_GetCurrentAudioDriver(void);
+const char *SDL_GetAudioDeviceName(SDL_AudioDeviceID);
+SDL_AudioDeviceID *SDL_GetAudioPlaybackDevices(int *count);
+bool SDL_SetAudioStreamFormat(SDL_AudioStream *, const SDL_AudioSpec *, const SDL_AudioSpec *);
+#define SDL_HINT_AUDIO_DRIVER "SDL_AUDIO_DRIVER"
+bool SDL_ResetHint(const char *name);
 const char *SDL_GetError(void);
 void ps5_sdl_error(const char *text);  // (runtime/ps5: what SDL_GetError says next; a string that stays)
+int SDL_strcasecmp(const char *a, const char *b);
+char *SDL_strrchr(const char *s, int c);
 SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpec *, SDL_AudioStreamCallback, void *);
 SDL_AudioDeviceID SDL_GetAudioStreamDevice(SDL_AudioStream *);
 bool SDL_GetAudioDeviceFormat(SDL_AudioDeviceID, SDL_AudioSpec *, int *);
@@ -50,6 +60,7 @@ uint64_t SDL_GetTicks(void);
 typedef uint8_t Uint8;
 typedef uint16_t Uint16;
 typedef int16_t Sint16;
+typedef int64_t Sint64;
 typedef uint32_t SDL_JoystickID;
 typedef uint32_t SDL_Keycode;
 typedef uint16_t SDL_Keymod;
@@ -117,6 +128,9 @@ bool SDL_ShowCursor(void);
 bool SDL_SetWindowRelativeMouseMode(SDL_Window *window, bool enabled);
 
 typedef struct SDL_Gamepad SDL_Gamepad;
+typedef enum { SDL_JOYSTICK_CONNECTION_INVALID = -1, SDL_JOYSTICK_CONNECTION_UNKNOWN,
+               SDL_JOYSTICK_CONNECTION_WIRED, SDL_JOYSTICK_CONNECTION_WIRELESS } SDL_JoystickConnectionState;
+SDL_JoystickConnectionState SDL_GetGamepadConnectionState(SDL_Gamepad *gamepad);
 typedef enum {
     SDL_GAMEPAD_TYPE_UNKNOWN = 0, SDL_GAMEPAD_TYPE_STANDARD, SDL_GAMEPAD_TYPE_XBOX360, SDL_GAMEPAD_TYPE_XBOXONE,
     SDL_GAMEPAD_TYPE_PS3, SDL_GAMEPAD_TYPE_PS4, SDL_GAMEPAD_TYPE_PS5, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO,
@@ -170,6 +184,8 @@ bool SDL_GamepadHasSensor(SDL_Gamepad *gamepad, SDL_SensorType type);
 bool SDL_SetGamepadSensorEnabled(SDL_Gamepad *gamepad, SDL_SensorType type, bool enabled);
 float SDL_GetGamepadSensorDataRate(SDL_Gamepad *gamepad, SDL_SensorType type);
 bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, uint16_t low, uint16_t high, uint32_t milliseconds);
+bool SDL_SendGamepadEffect(SDL_Gamepad *gamepad, const void *data, int size);
+bool SDL_SetGamepadLED(SDL_Gamepad *gamepad, Uint8 red, Uint8 green, Uint8 blue);
 
 // ---- video (runtime/ps5/window.c)
 typedef uint32_t Uint32;
@@ -219,6 +235,12 @@ const SDL_DisplayMode *SDL_GetWindowFullscreenMode(SDL_Window *window);
 SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *window);
 bool SDL_ShowWindow(SDL_Window *window);
 bool SDL_CreateDirectory(const char *path);
+typedef enum { SDL_PATHTYPE_NONE, SDL_PATHTYPE_FILE, SDL_PATHTYPE_DIRECTORY, SDL_PATHTYPE_OTHER } SDL_PathType;
+typedef struct { SDL_PathType type; Uint64 size; Sint64 create_time, modify_time, access_time; } SDL_PathInfo;
+bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info);
+typedef enum { SDL_ENUM_CONTINUE, SDL_ENUM_SUCCESS, SDL_ENUM_FAILURE } SDL_EnumerationResult;
+typedef SDL_EnumerationResult (SDLCALL *SDL_EnumerateDirectoryCallback)(void *userdata, const char *dirname, const char *fname);
+SDL_EnumerationResult SDL_EnumerateDirectory(const char *path, SDL_EnumerateDirectoryCallback callback, void *userdata);
 void SDL_PumpEvents(void);
 const char *SDL_GetCurrentVideoDriver(void);
 bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool default_value);
@@ -241,7 +263,7 @@ enum {
 typedef struct { SDL_EVENT_HEAD; uint32_t windowID; uint32_t which; SDL_Scancode scancode; SDL_Keycode key;
                  SDL_Keymod mod; bool down, repeat; } SDL_KeyboardEvent;
 typedef struct { SDL_EVENT_HEAD; uint32_t windowID; const char *text; } SDL_TextInputEvent;
-typedef struct { SDL_EVENT_HEAD; float x, y, xrel, yrel; } SDL_MouseMotionEvent;
+typedef struct { SDL_EVENT_HEAD; uint32_t which; float x, y, xrel, yrel; } SDL_MouseMotionEvent;
 typedef struct { SDL_EVENT_HEAD; uint32_t which; Uint8 button; Uint8 clicks; bool down; float x, y; } SDL_MouseButtonEvent;
 typedef enum { SDL_MOUSEWHEEL_NORMAL, SDL_MOUSEWHEEL_FLIPPED } SDL_MouseWheelDirection;
 typedef struct { SDL_EVENT_HEAD; float x, y; SDL_MouseWheelDirection direction; } SDL_MouseWheelEvent;

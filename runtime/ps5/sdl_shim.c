@@ -36,3 +36,31 @@ void SDL_CPUPauseInstruction(void) {
     __builtin_ia32_pause();
 #endif
 }
+
+bool SDL_ResetHint(const char *name) { (void)name; return true; }
+int SDL_strcasecmp(const char *a, const char *b) {
+    for (;;) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return (int)ca - (int)cb;
+        if (!ca) return 0;
+    }
+}
+char *SDL_strrchr(const char *s, int c) {
+    const char *last = NULL;
+    for (;; s++) {
+        if (*s == (char)c) last = s;
+        if (!*s) break;
+    }
+    return (char *)last;
+}
+bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info) {
+    (void)path;
+    if (info) *info = (SDL_PathInfo){0};
+    return false;
+}
+SDL_EnumerationResult SDL_EnumerateDirectory(const char *path, SDL_EnumerateDirectoryCallback callback, void *userdata) {
+    (void)path; (void)callback; (void)userdata;
+    return SDL_ENUM_SUCCESS;
+}
