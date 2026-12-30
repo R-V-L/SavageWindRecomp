@@ -15,6 +15,18 @@
 #include "../settings.h"
 #include "../vibration.h"
 
+#ifdef __PROSPERO__
+// On PS5 the DualSense is reached through the console's own vibration audio port (runtime/ps5/input.c).
+bool dualsense_haptics(SDL_Gamepad *pad) {
+    bool want_hd = pad && g_settings.dualsense_haptics && g_settings.rumble;
+    return ps5_haptics(pad, want_hd, (float)g_settings.rumble_strength / 100.0f);
+}
+
+void dualsense_haptics_stop(void) {
+    ps5_haptics_stop();
+    dualsense_speaker_set_stream_ready(false);
+}
+#else
 #define RATE 48000
 #define TAU 6.283185307179586f
 
@@ -144,3 +156,4 @@ bool dualsense_haptics(SDL_Gamepad *pad) {
     if (told != 2) told = 2, LOG("[input] DualSense USB audio: %s\n", open ? "on" : SDL_GetError());
     return want_hd && open;
 }
+#endif

@@ -186,6 +186,8 @@ float SDL_GetGamepadSensorDataRate(SDL_Gamepad *gamepad, SDL_SensorType type);
 bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, uint16_t low, uint16_t high, uint32_t milliseconds);
 bool SDL_SendGamepadEffect(SDL_Gamepad *gamepad, const void *data, int size);
 bool SDL_SetGamepadLED(SDL_Gamepad *gamepad, Uint8 red, Uint8 green, Uint8 blue);
+bool ps5_haptics(SDL_Gamepad *gamepad, bool wanted, float strength);
+void ps5_haptics_stop(void);
 
 // ---- video (runtime/ps5/window.c)
 typedef uint32_t Uint32;

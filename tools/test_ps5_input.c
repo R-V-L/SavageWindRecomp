@@ -46,6 +46,93 @@ static PadRecord batch[PAD_RECORDS];
 static int32_t nbatch;
 static int32_t motion_state = -1, tilt_state = -1, deadband_state = -1, orientation_resets, vib_calls, vib_result;
 static PadVibration vib;
+static int mode_calls;
+static int32_t mode_last, mode_result;
+int32_t scePadSetVibrationMode(int32_t h, int32_t mode) {
+    assert(h == open_result);
+    mode_calls++;
+    mode_last = mode;
+    return mode_result;
+}
+static int trigger_calls;
+static int32_t trigger_result;
+static PadTriggerEffectParam trigger_param;
+int32_t scePadSetTriggerEffect(int32_t h, const PadTriggerEffectParam *param) {
+    assert(h == open_result);
+    trigger_calls++;
+    if (trigger_result) return trigger_result;
+    trigger_param = *param;
+    return 0;
+}
+static float haptic_amp = 1.0f;
+VibrationValue vibration_get(uint32_t handle) {
+    (void)handle;
+    VibrationValue v = {.low_amplitude = haptic_amp, .low_frequency = 160, .high_amplitude = haptic_amp, .high_frequency = 320};
+    return v;
+}
+// The haptics worker's vibration audio port: blocks in output until the test releases it, so stopping is deterministic.
+static pthread_mutex_t ao_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ao_cond = PTHREAD_COND_INITIALIZER;
+static int32_t ao_open_result = 8, ao_open_calls, ao_close_calls, ao_output_calls, ao_drain_calls;
+static bool ao_refuse_s16, ao_hold, ao_entered;
+static uint32_t ao_last_format;
+static int32_t ao_peak;
+int32_t sceAudioOutInit(void) { return (int32_t)AUDIOOUT_ALREADY_INITIALIZED; }
+int32_t sceAudioOutOpen(int32_t user, int32_t type, int32_t index, uint32_t frames, uint32_t rate, uint32_t format) {
+    assert(user == initial_user && type == AUDIOOUT_PORT_VIBRATION && index == 0 && frames == HAPTIC_GRAIN &&
+           rate == HAPTIC_RATE);
+    ao_open_calls++;
+    ao_last_format = format;
+    if (ao_open_result < 0 || (ao_refuse_s16 && format == HAPTIC_FORMAT_S16_STEREO)) return -1;
+    return ao_open_result;
+}
+int32_t sceAudioOutOutput(int32_t port, const void *pcm) {
+    assert(port == ao_open_result);
+    if (!pcm) {
+        pthread_mutex_lock(&ao_lock);
+        ao_drain_calls++;
+        pthread_mutex_unlock(&ao_lock);
+        return 0;
+    }
+    pthread_mutex_lock(&ao_lock);
+    ao_output_calls++;
+    const int16_t *s = pcm;
+    for (int i = 0; i < HAPTIC_GRAIN * 2; i++) {
+        int32_t a = s[i] < 0 ? -(int32_t)s[i] : s[i];
+        if (a > ao_peak) ao_peak = a;
+    }
+    ao_entered = true;
+    pthread_cond_broadcast(&ao_cond);
+    while (ao_hold) pthread_cond_wait(&ao_cond, &ao_lock);
+    pthread_mutex_unlock(&ao_lock);
+    return 0;
+}
+int32_t sceAudioOutClose(int32_t port) {
+    assert(port == ao_open_result);
+    pthread_mutex_lock(&ao_lock);
+    ao_close_calls++;
+    pthread_mutex_unlock(&ao_lock);
+    return 0;
+}
+static void ao_start(void) {
+    pthread_mutex_lock(&ao_lock);
+    ao_entered = false;
+    ao_hold = true;
+    ao_output_calls = 0;
+    ao_peak = 0;
+    pthread_mutex_unlock(&ao_lock);
+}
+static void ao_wait_output(void) {
+    pthread_mutex_lock(&ao_lock);
+    while (!ao_entered) pthread_cond_wait(&ao_cond, &ao_lock);
+    pthread_mutex_unlock(&ao_lock);
+}
+static void ao_release(void) {
+    pthread_mutex_lock(&ao_lock);
+    ao_hold = false;
+    pthread_cond_broadcast(&ao_cond);
+    pthread_mutex_unlock(&ao_lock);
+}
 int32_t scePadSetMotionSensorState(int32_t h, bool on) { assert(h == open_result); motion_state = on; return 0; }
 int32_t scePadSetTiltCorrectionState(int32_t h, bool on) { assert(h == open_result); tilt_state = on; return 0; }
 int32_t scePadSetAngularVelocityDeadbandState(int32_t h, bool on) { assert(h == open_result); deadband_state = on; return 0; }
@@ -178,9 +265,10 @@ static bool button_is(int i, int button, bool down) {
 }
 
 int main(void) {
-    // Startup: the initial user's pad opens; no controller record yet -> no gamepad
+    // Startup: the initial user's pad opens in compatible vibration mode; no controller record yet -> no gamepad
     poll_with(NULL, 0);
     assert(opens == 1 && g_pad.handle == open_result && nevents == 0);
+    assert(mode_calls == 1 && mode_last == PAD_VIBRATION_MODE_RUMBLE);
     // ... and the keyboard and mouse sysmodules load, their libraries start, and indexes 0 and 1 of each open
     // (keyboard index 1 is refused here: tried again each second)
     assert(nsysmodules == 2 && sysmodules[0] == SYSMODULE_KEYBOARD && sysmodules[1] == SYSMODULE_MOUSE);
@@ -290,12 +378,65 @@ int main(void) {
     vib_result = 0;
     assert(SDL_RumbleGamepad(gp, 0x4000, 0, 0) && vib.large_motor == 0x40 && vib_calls == 4);
 
+    // Adaptive triggers: the DualSense report's left (21) / right (10) continuous-feedback zones become the console's
+    // multi-position feedback effect; a report without trigger flags leaves them alone.
+    uint8_t report[47] = {0};
+    report[0] = 0x0c;
+    uint32_t zones = 2u << 18 | 3u << 21 | 5u << 24 | 7u << 27;
+    report[10] = 0x21, report[11] = 0xc0, report[12] = 0x03, memcpy(report + 13, &zones, 4);
+    report[21] = 0x05;
+    int before_trigger = trigger_calls;
+    assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_trigger + 1);
+    assert(trigger_param.trigger_mask == 3 && trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_OFF);
+    assert(trigger_param.command[1].mode == PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK);
+    const uint8_t *rs = trigger_param.command[1].command_data.multiple_position_feedback.strength;
+    static const uint8_t want_r[10] = {0, 0, 0, 0, 0, 0, 3, 4, 6, 8};
+    assert(!memcmp(rs, want_r, 10));
+    report[10] = 0x05, report[21] = 0x21, report[22] = 0xc0, report[23] = 0x03, memcpy(report + 24, &zones, 4);
+    assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_trigger + 2);
+    assert(trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK &&
+           trigger_param.command[1].mode == PAD_TRIGGER_EFFECT_OFF);
+    const uint8_t *ls = trigger_param.command[0].command_data.multiple_position_feedback.strength;
+    assert(!memcmp(ls, want_r, 10));
+    report[0] = 0x20 | 0x80;  // speaker-only report: no trigger fields
+    assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_trigger + 2);
+
+    // Haptics: the vibration port opens at 48 kHz/256 frames and mode 1 replaces legacy motors; stopping restores mode 2.
+    ao_start();
+    assert(ps5_haptics(gp, true, 1.0f) && g_haptics.started && ao_last_format == HAPTIC_FORMAT_S16_STEREO);
+    assert(mode_last == PAD_VIBRATION_MODE_HAPTICS && mode_calls == 2);
+    ao_wait_output();
+    assert(ao_output_calls > 0 && ao_peak > 0);
+    assert(ps5_haptics(gp, true, 0.5f) && ao_open_calls == 1 && mode_calls == 2);
+    assert(atomic_load(&g_haptics.scale) == 0.5f);
+    ao_release();
+    assert(!ps5_haptics(gp, false, 1.0f) && !g_haptics.started && g_haptics.port < 0);
+    assert(ao_drain_calls == 1 && ao_close_calls == 1 && mode_last == PAD_VIBRATION_MODE_RUMBLE);
+    // F32 fallback when the console refuses the S16 stereo vibration format.
+    ao_refuse_s16 = true;
+    int opens_before_f32 = ao_open_calls;
+    ao_start();
+    assert(ps5_haptics(gp, true, 1.0f) && g_haptics.started && ao_last_format == HAPTIC_FORMAT_F32_STEREO);
+    assert(ao_open_calls == opens_before_f32 + 2 && mode_last == PAD_VIBRATION_MODE_HAPTICS);
+    ao_wait_output();
+    ao_release();
+    assert(!ps5_haptics(gp, false, 1.0f) && mode_last == PAD_VIBRATION_MODE_RUMBLE);
+    ao_refuse_s16 = false;
+    // A failed port open falls back to legacy motors and does not enter haptics mode.
+    ao_open_result = -1;
+    int modes_before_fail = mode_calls;
+    assert(!ps5_haptics(gp, true, 1.0f) && !g_haptics.started && mode_calls == modes_before_fail);
+    ps5_haptics_stop();
+    ao_open_result = 8;
+
     // The system takes the controller: removed, nothing held, the motors stopped; the removed gamepad keeps its id
     // until input.c closes it. Back: a new gamepad, its sensors configured afresh
     r = rec(PAD_CIRCLE | PAD_INTERCEPTED);
     poll_with(&r, 1);
     assert(count(SDL_EVENT_GAMEPAD_REMOVED) == 1 && find(SDL_EVENT_GAMEPAD_REMOVED, 0)->gdevice.which == id);
-    assert(SDL_GetGamepadID(gp) == id && vib.large_motor == 0 && vib_calls == 5);
+    assert(trigger_calls == before_trigger + 3 && trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_OFF &&
+           trigger_param.command[1].mode == PAD_TRIGGER_EFFECT_OFF);
+    assert(SDL_GetGamepadID(gp) == id && vib.large_motor == 0 && vib_calls == 8);
     assert(!SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_EAST) && SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX) == 0);
     assert(!SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_RumbleGamepad(gp, 0, 0, 100) && !SDL_RumbleGamepad(gp, 1 << 15, 0, 100));
     SDL_CloseGamepad(gp);

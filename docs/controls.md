@@ -17,16 +17,18 @@ stay on that device. Savage Wind's menu (F1, Guide, Back + Start) takes every de
 shortcuts for fullscreen and screenshots go on working.
 
 Controls > Adaptive triggers (off by default): on a DualSense, the trigger that draws the bow gets heavier like a
-string while the bow is drawn. It needs Steam Input off for the game: with it on, the game sees an Xbox controller.
+string while the bow is drawn. On PS5 this uses the console's native trigger effect API. It needs Steam Input off for
+the game: with it on, the game sees an Xbox controller.
 
 Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
 controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
-four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays.
+four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. On PS5 the console's native
+controller audio carries the haptic waveforms directly, without a cable or sound device.
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
 handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes: Remote Bomb, Cryonis) and tactile layers (bow release twang,
 raindrops, weapon/shield/paraglider) play through the controller's built-in speaker over the same four-channel USB audio
-device, shaped by a 350 Hz high-pass filter. **Layered** keeps tactile cues at full level on the main speakers and gently
+device, shaped by a 350 Hz high-pass filter (the PS5 port does not support the controller speaker yet). **Layered** keeps tactile cues at full level on the main speakers and gently
 ducks handheld cues (-6 dB); **Focused** lowers handheld cues further on the main speakers (-12 dB, Sheikah Sensor -18 dB,
 respecting the Shrine sensor volume setting). **DualSense speaker volume** sets its loudness (10–100%, default 50%) in
 both Audio and Controls. During cutscenes, pre-rendered movies, dialogue, menus and pause, controller speaker playback and
