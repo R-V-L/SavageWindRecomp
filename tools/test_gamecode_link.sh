@@ -14,6 +14,7 @@ manifest = {line.strip() for line in Path("runtime/gamecode_export_symbols.txt")
 assert {"rt_pc_button_group", "rt_infinite_arrows"} <= names
 assert not {"rt_pc_button_g", "rt_infinite_", "rt_fsub_s"} & names
 assert "quick_drop_action_tick" in names | manifest
+assert "language_arabic" in manifest
 PY
 
 # Run from the repository root. --real and --cache extract the private PC-built archive.

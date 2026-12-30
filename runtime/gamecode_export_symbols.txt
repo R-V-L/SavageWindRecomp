@@ -3,6 +3,7 @@ fnprof_hit
 g_fnhook
 g_fnprof
 hle_longjmp
+language_arabic
 memset
 prompt_debug_entry
 rt_arrow_gravity
