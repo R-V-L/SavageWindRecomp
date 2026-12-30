@@ -2280,11 +2280,6 @@ static VkImage hdr_game_images[8];
 static VkImageView hdr_game_views[8];
 static VmaAllocation hdr_game_mem[8];
 static uint32_t hdr_game_count;
-#ifdef __PROSPERO__
-// The PS5 performance overlay panel rectangle in the 8-bit image last drawn (ps5_overlay_draw): the HDR UI pass is
-// scissored to it, as the panel copy there writes only these pixels.
-static VkRect2D ps5_ov_rect;
-#endif
 static VkSampler hdr_pres_sampler;
 static VkDescriptorSetLayout hdr_pres_dsl, hdr_ui_dsl;
 static VkPipelineLayout hdr_pq_layout, hdr_ui_layout;
@@ -4048,15 +4043,7 @@ static void hdr_game_write(VkCommandBuffer cb, uint32_t i, bool menu) {
     static int logged;
     if (!logged++) LOG("[hdr] present: paper white %.0f nits, peak %.0f nits (final cap)\n", nits[2], nits[0]);
     if (menu) {
-#ifdef __PROSPERO__
-        // (the 8-bit image holds only the performance overlay panel: composite that rectangle, not the full frame)
-        VkRect2D ui_sc = ps5_ov_rect.extent.width && ps5_ov_rect.extent.height ? ps5_ov_rect : sc;
-        rec_CmdSetScissor(cb, 0, 1, &ui_sc);
-#endif
         hdr_ui_pass_draw(cb, hdr_game_views[i], g_vk.sc_views[i], nits);
-#ifdef __PROSPERO__
-        rec_CmdSetScissor(cb, 0, 1, &sc);
-#endif
     } else {
         hdr_pass_draw(cb, hdr_pq_pipe, hdr_pq_layout, hdr_game_views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nits);
     }
@@ -4392,7 +4379,6 @@ static void ps5_overlay_reset_gpu(void) {
     ps5_ov_fmt = VK_FORMAT_UNDEFINED;
     ps5_ov_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     ps5_ov_gen = 0;
-    ps5_ov_rect = (VkRect2D){{0, 0}, {0, 0}};
     ps5_perf_overlay_reset();
 }
 
@@ -4433,9 +4419,13 @@ static bool ps5_overlay_draw(VkCommandBuffer cb, uint32_t frame_img, bool hdr_ga
     }
     VkImage target = g_vk.sc_images[frame_img];
     if (hdr_game) {
-        // (only the panel rectangle below is read by hdr_game_write's scissored UI pass; no full-image clear)
+        // The HDR UI pass is a full-screen composite: outside the panel it must read transparent pixels, so the
+        // whole 8-bit image is cleared before the panel is copied in.
         ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                        VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkClearColorValue transparent = {{0, 0, 0, 0}};
+        VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        rec_CmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &transparent, 1, &range);
     } else {
         ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -4463,7 +4453,6 @@ static bool ps5_overlay_draw(VkCommandBuffer cb, uint32_t frame_img, bool hdr_ga
                         .dstOffset = {x, y, 0}, .extent = {(uint32_t)pw, (uint32_t)ph, 1}};
     rec_CmdCopyImage(cb, ps5_ov_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    ps5_ov_rect = (VkRect2D){{x, y}, {(uint32_t)pw, (uint32_t)ph}};
     ps5_ov_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
