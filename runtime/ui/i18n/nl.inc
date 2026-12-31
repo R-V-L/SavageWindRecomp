@@ -3,8 +3,8 @@
 T("Create belongs to the PS5 system and cannot be bound.",
   "De create-toets is van het PS5-systeem en kan niet worden toegewezen.")
 T("Confirm button", "Bevestigingsknop")
-T("Which button confirms (A). The other goes back.",
-  "Welke knop bevestigt (A). De andere gaat terug.")
+T("Which button confirms in menus (A). The other goes back.",
+  "Welke knop in menu’s bevestigt (A). De andere gaat terug.")
 T("(Switch layout)", "(Switch-indeling)")
 T("Sharp game text", "Scherpe speltekst")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.",

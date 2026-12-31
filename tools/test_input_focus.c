@@ -68,7 +68,15 @@ void bind_reset(int dev) { (void)dev; unexpected_helper(); }
 uint64_t act_scan_keys(uint64_t b, int (*held)(int)) { (void)b; (void)held; return 0; }
 uint64_t act_scan_pad(uint64_t b, uint32_t host) { (void)b; (void)host; return 0; }
 uint64_t act_gameplay_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
-uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host) { (void)host; return buttons; }
+static bool confirm_swap;
+uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host) {
+    if (!confirm_swap) return buttons;
+    const uint64_t ab = 1ull << BTN_A | 1ull << BTN_B;
+    uint64_t out = buttons & ~ab;
+    if (host >> SDL_GAMEPAD_BUTTON_SOUTH & 1) out |= 1ull << BTN_A;
+    if (host >> SDL_GAMEPAD_BUTTON_EAST & 1) out |= 1ull << BTN_B;
+    return out;
+}
 uint64_t act_game_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 uint64_t act_scope_buttons(uint64_t raw, int (*held)(int), uint32_t host) { (void)held; (void)host; return raw; }
 bool act_window_confirm(bool talk, int (*held)(int), uint32_t host) { (void)talk; (void)held; (void)host; return false; }
@@ -110,8 +118,9 @@ void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool re
 void motion_poll(void) {}
 bool framepace_title_ui(void) { return false; }
 bool framepace_loading_ui(void) { return false; }
-bool framepace_game_over_ui(void) { return false; }
-bool framepace_game_over_quit_ui(void) { return false; }
+static bool game_over_menu, game_over_quit_menu;
+bool framepace_game_over_ui(void) { return game_over_menu; }
+bool framepace_game_over_quit_ui(void) { return game_over_quit_menu; }
 bool game_over_step(GameOver *g, uint64_t now, bool on, bool menu, bool modal, bool loading, bool player) {
     (void)g, (void)now, (void)on, (void)menu, (void)modal, (void)loading, (void)player;
     return false;
@@ -324,6 +333,25 @@ int main(void) {
     sample(held, true);  // (off: the menus read A as ever, held or not)
     game_menu = false;
     sample(held, true);
+
+    // Controls > Confirm button also swaps A and B on Game Over and its quit window, like the pause menu and title.
+    g_settings.game_menu_swap_ab = false;
+    confirm_swap = true;
+    game_over_menu = true;
+    assert(ui_menu_active() && !input_menu_ab_swapped());
+    sample(triggers | 1ull << BTN_B, true);
+    game_over_menu = false;
+    game_over_quit_menu = true;
+    assert(ui_menu_active());
+    sample(triggers | 1ull << BTN_B, true);
+    confirm_swap = false;
+    game_over_quit_menu = false;
+    sample(held, true);
+    g_settings.game_menu_swap_ab = true;
+    game_over_menu = true;
+    assert(input_menu_ab_swapped());
+    game_over_menu = false;
+    g_settings.game_menu_swap_ab = false;
 
     // Losing focus must release cached input even if no further controller event arrives.
     focus(false);

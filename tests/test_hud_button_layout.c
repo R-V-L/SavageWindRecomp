@@ -88,6 +88,9 @@ bool framepace_in_event(void) { return false; }
 bool framepace_loading_ui(void) { return false; }
 bool framepace_save_load_ui(void) { return false; }
 bool framepace_title_ui(void) { return false; }
+bool framepace_menu_ui(void) { return false; }
+bool framepace_game_over_ui(void) { return false; }
+bool framepace_game_over_quit_ui(void) { return false; }
 bool input_cam_live(void) { return false; }
 bool input_pad_id_sensor_only(SDL_JoystickID id) { (void)id; return false; }
 bool input_toggle_sprint_action(bool held) { return held; }

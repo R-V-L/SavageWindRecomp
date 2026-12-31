@@ -96,12 +96,13 @@ bool bind_ab_swapped(void);                    // A on the bottom face button an
 void bind_reset_slot(int slot);              // one input (or action: BIND_ACTION + id) back to its defaults, both devices
 bool bind_is_default(int dev);
 bool bind_is_default_slot(int dev, int slot);
-// The confirm button: the controller's south face button is Switch A (else, by default, its east one). Setting it
-// swaps only the Interact (confirm) and Cancel (back) action bindings; the Switch layer and other actions stay as they are.
+// Controls > Confirm button: in menus and dialogues the controller's south face button confirms (Switch A) and its
+// east one goes back (Switch B); with this off, the default Switch layout (east confirms, south goes back) stays.
+// It changes menus only: gameplay Interact and Cancel keep their own bindings.
 bool bind_confirm_south(void);
 void bind_set_confirm_south(bool south);
-// In menus and dialogues where the game reads raw Switch A/B, swap only those controller bits to match
-// Interact/Cancel; keyboard inputs and all other raw inputs stay as they are.
+// In menus and dialogues where the game reads raw Switch A/B, map the controller's physical A/B bits to those
+// buttons; keyboard inputs and all other raw inputs stay as they are.
 uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host_buttons);
 
 // "Click a binding, then press": begun from the UI; the next press (any thread's SDL event) is taken. Escape cancels,
@@ -120,6 +121,8 @@ bool bind_capture_event(const SDL_Event *e);
 int bind_last_result(int *dev, int *slot, int *other, int *serial);
 
 // savagewind.ini: bind_pad_<input> / bind_key_<input> (only the ones that differ from the defaults are written)
+void bind_settings_begin(void);   // settings_load: before the file's lines, reset the "saw the key" flags
+void bind_settings_loaded(void);  // ... after them: migrate the old swapped Interact/Cancel action lines
 bool bind_settings_load(const char *key, const char *val);
 void bind_settings_save(FILE *f);
 

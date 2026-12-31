@@ -87,6 +87,8 @@ bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return false; }
 bool framepace_map_ui(void) { return false; }
 bool framepace_title_ui(void) { return title_menu; }
+bool framepace_game_over_ui(void) { return false; }
+bool framepace_game_over_quit_ui(void) { return false; }
 Cpu *kernel_current_cpu(void) { abort(); }
 static bool quick_open, sort_shown;  // (the quick menu, as pc_cursor.c drops the clicks over it, and its prompts)
 static int drop_shown, quick_dropped;

@@ -1618,14 +1618,19 @@ void input_frame(uint64_t frame) {
     motion_script(tilt_p, tilt_r, turn_p, turn_y);
 }
 
-static bool ui_menu_active(void) {
-    return framepace_title_ui() || framepace_menu_ui() || (framepace_in_event() && framepace_dialogue_ui());
+static bool game_over_menu_ui(void) {
+    return framepace_game_over_ui() || framepace_game_over_quit_ui();
 }
 
-// Controls > Swap A and B in game menus: the controller's A and B change places in the pause menu, the map and the title
-// screen, and runtime/nvn/glyphs.c's prompts with them.
+static bool ui_menu_active(void) {
+    return framepace_title_ui() || framepace_menu_ui() || game_over_menu_ui() ||
+           (framepace_in_event() && framepace_dialogue_ui());
+}
+
+// Controls > Swap A and B in game menus: the controller's A and B change places in the pause menu, the map, the title
+// screen and Game Over, and runtime/nvn/glyphs.c's prompts with them.
 bool input_menu_ab_swapped(void) {
-    return g_settings.game_menu_swap_ab && (framepace_menu_ui() || framepace_title_ui());
+    return g_settings.game_menu_swap_ab && (framepace_menu_ui() || framepace_title_ui() || game_over_menu_ui());
 }
 
 // A button still down when that swap comes or goes would turn into the other one, a press nobody made (closing the map
@@ -1857,7 +1862,7 @@ static void fill_state(Cpu *c) {
     if (!in_menu && !(event && !g_settings.prompts_follow))
         raw = (event ? act_gameplay_buttons : scope ? act_scope_buttons : act_game_buttons)(raw, game_key, pad_menu ? 0 : host_buttons) &
               ~menu_ab_muted(kbtn);
-    const bool talk = ui_menu && any_live && !framepace_title_ui() && !framepace_menu_ui();
+    const bool talk = ui_menu && any_live && !framepace_title_ui() && !framepace_menu_ui() && !game_over_menu_ui();
     const int window = !g_settings.prompts_follow ? WINDOW_NONE : talk ? WINDOW_TALK : event ? WINDOW_ITEM : WINDOW_NONE;
     // (asked in play too, as the talk Interact is about to start: a press from before the window is told from one in it)
     raw = window_confirm(raw, window, any_live && act_window_confirm(window != WINDOW_ITEM, game_key, (pad_menu || menu_ab_waiting) ? 0 : host_buttons));

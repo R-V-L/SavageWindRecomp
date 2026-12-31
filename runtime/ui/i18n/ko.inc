@@ -2,7 +2,7 @@
 // Regenerate the list of texts it lacks with tools/i18n_check.py --missing ko.
 T("Create belongs to the PS5 system and cannot be bound.", "만들기 버튼은 PS5 시스템 전용이므로 할당할 수 없습니다.")
 T("Confirm button", "확인 버튼")
-T("Which button confirms (A). The other goes back.", "확인(A)에 사용할 버튼을 선택합니다. 다른 버튼은 뒤로 갑니다.")
+T("Which button confirms in menus (A). The other goes back.", "메뉴에서 확인(A)에 사용할 버튼을 선택합니다. 다른 버튼은 뒤로 갑니다.")
 T("(Switch layout)", "(Switch 배열)")
 T("Sharp game text", "선명한 게임 텍스트")
 T("Sharpens identified game font sheets at 4K. Restart after turning on.", "식별된 게임 글꼴 텍스처를 4K에서 선명하게 합니다. 켠 후 재시작하세요.")

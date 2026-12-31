@@ -628,73 +628,73 @@ static void swap_ab_sets_the_xbox_convention(void) {
     bind_reset(BIND_DEV_PAD);
 }
 
-static void confirm_south_swaps_only_interact_and_cancel(void) {
+static void confirm_south_swaps_only_menus(void) {
     const int south = SDL_GAMEPAD_BUTTON_SOUTH, east = SDL_GAMEPAD_BUTTON_EAST;
     const int north = SDL_GAMEPAD_BUTTON_NORTH, west = SDL_GAMEPAD_BUTTON_WEST;
     const int interact = 0, cancel = 14;
     bind_reset(BIND_DEV_PAD);
     act_reset();
+    bind_settings_begin();
     assert(!bind_confirm_south());
     int16_t raw[BIND_KEY_COUNT], actions[ACT_COUNT];
     memcpy(raw, g_bind_pad, sizeof raw);
     memcpy(actions, g_act_pad, sizeof actions);
     bind_set_confirm_south(true);
     assert(bind_confirm_south());
-    // The raw Switch layer and every other action stay as they were.
+    // Gameplay Interact and Cancel stay on their default actions, as do the raw Switch layer and all other actions.
     assert(!memcmp(raw, g_bind_pad, sizeof raw));
+    assert(!memcmp(actions, g_act_pad, sizeof actions));
     assert(g_bind_pad[BIND_A] == east && g_bind_pad[BIND_B] == south);
-    assert(g_act_pad[interact] == south && g_act_pad[cancel] == east);
-    for (int id = 0; id < ACT_COUNT; id++)
-        if (id != interact && id != cancel) assert(g_act_pad[id] == actions[id]);
-    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == south && act_prompt_host(BIND_DEV_PAD, BIND_B) == east);
+    assert(g_act_pad[interact] == east && g_act_pad[cancel] == south);
+    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == east && act_prompt_host(BIND_DEV_PAD, BIND_B) == south);
     assert(act_prompt_host(BIND_DEV_PAD, BIND_X) == north && act_prompt_host(BIND_DEV_PAD, BIND_Y) == west);
-    // Other A/B actions keep their layer buttons (they are answered from the raw bits).
-    assert(act_gameplay_buttons(0, NULL, 1u << north) == 1ull << BIND_X);  // Triangle: Jump (unchanged)
-    assert(act_gameplay_buttons(0, NULL, 1u << west) == 1ull << BIND_Y);   // Square: Attack (unchanged)
-    assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_A);   // Circle: the other A-layer actions
-    assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_B);  // Cross: the other B-layer actions
-    // Menus/dialogues read raw A/B: only the controller's A/B bits follow Interact/Cancel.
+    assert(act_gameplay_buttons(0, NULL, 1u << north) == 1ull << BIND_X);
+    assert(act_gameplay_buttons(0, NULL, 1u << west) == 1ull << BIND_Y);
+    assert(act_gameplay_buttons(0, NULL, 1u << east) == 1ull << BIND_A);
+    assert(act_gameplay_buttons(0, NULL, 1u << south) == 1ull << BIND_B);
+    // Menus and dialogues read raw A/B: physical south confirms, physical east goes back.
     const uint32_t south_host = 1u << south, east_host = 1u << east, north_host = 1u << north;
-    assert(bind_confirm_menu_buttons(1u << BIND_B, south_host) == 1ull << BIND_A);
-    assert(bind_confirm_menu_buttons(1u << BIND_A, east_host) == 1ull << BIND_B);
-    assert(bind_confirm_menu_buttons((1u << BIND_X) | (1u << BIND_B), north_host) == 1u << BIND_X);
-    host(0, 0, 1u << south);
-    poll_actions(true);
-    assert(hold(interact) == 1 && hold(cancel) == 0);
-    host(0, 0, 1u << east);
-    poll_actions(true);
-    assert(hold(interact) == 0 && hold(cancel) == 1);
-    assert(hold(SHIELD_BASH) == -1 && hold(LOWER_SHIELD) == -1);  // (other A/B actions are still factory defaults)
-    host(0, 0, 1u << north);
-    poll_actions(true);
-    assert(hold(interact) == 0 && hold(cancel) == 0 && hold(JUMP) == -1 && hold(ATTACK) == -1);
+    assert(bind_confirm_menu_buttons(0, south_host) == 1ull << BIND_A);
+    assert(bind_confirm_menu_buttons(0, east_host) == 1ull << BIND_B);
+    assert(bind_confirm_menu_buttons(0, north_host) == 0);
     host(0, 0, 0);
     poll_actions(true);
+    assert(hold(interact) == -1 && hold(cancel) == -1);  // factory actions: the game reads its Switch layer
     bind_set_confirm_south(false);
     assert(!bind_confirm_south());
+    assert(bind_confirm_menu_buttons(1ull << BIND_A, east_host) == (1ull << BIND_A));
     assert(!memcmp(raw, g_bind_pad, sizeof raw));
     assert(!memcmp(actions, g_act_pad, sizeof actions));
-    for (int id = 0; id < ACT_COUNT; id++) assert(act_is_default(id));
-    assert(act_prompt_host(BIND_DEV_PAD, BIND_A) == east && act_prompt_host(BIND_DEV_PAD, BIND_B) == south);
-    assert(bind_confirm_menu_buttons(1u << BIND_A, 1u << east) == 1u << BIND_A);
-    host(0, 0, 0);
-    poll_actions(true);
-    assert(hold(interact) == -1 && hold(cancel) == -1 && hold(JUMP) == -1 && hold(ATTACK) == -1);
-    // Custom bindings elsewhere stay untouched too.
-    bind_set1(BIND_DEV_PAD, BIND_X, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    act_set(BIND_DEV_PAD, JUMP, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    bind_set1(BIND_DEV_PAD, BIND_Y, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    act_set(BIND_DEV_PAD, ATTACK, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-    act_set(BIND_DEV_PAD, ACT_SPRINT, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    memcpy(raw, g_bind_pad, sizeof raw);
-    memcpy(actions, g_act_pad, sizeof actions);
+    // The option persists separately from the action bindings.
     bind_set_confirm_south(true);
-    assert(!memcmp(raw, g_bind_pad, sizeof raw));
-    for (int id = 0; id < ACT_COUNT; id++)
-        if (id != interact && id != cancel) assert(g_act_pad[id] == actions[id]);
+    char *saved = save_bindings();
+    assert(strstr(saved, "confirm_menu_south = 1\n"));
+    assert(!strstr(saved, "act_pad_0 =") && !strstr(saved, "act_pad_14 ="));
+    free(saved);
+    // An old file swapped only Interact/Cancel: keep the menu setting and restore gameplay's Switch layout.
+    act_reset();
+    bind_settings_begin();
+    assert(bind_settings_load("act_schema", "2"));
+    assert(bind_settings_load("act_pad_0", "south"));
+    assert(bind_settings_load("act_pad_14", "east"));
+    assert(g_act_pad[interact] == south && g_act_pad[cancel] == east);
+    bind_settings_loaded();
+    assert(bind_confirm_south());
+    assert(g_act_pad[interact] == east && g_act_pad[cancel] == south);
+    assert(act_is_default(interact) && act_is_default(cancel));
+    // An explicit new key leaves the actions alone.
+    act_reset();
+    bind_settings_begin();
+    assert(bind_settings_load("act_schema", "2"));
+    assert(bind_settings_load("act_pad_0", "south"));
+    assert(bind_settings_load("act_pad_14", "east"));
+    assert(bind_settings_load("confirm_menu_south", "0"));
+    bind_settings_loaded();
+    assert(!bind_confirm_south() && g_act_pad[interact] == south && g_act_pad[cancel] == east);
     bind_set_confirm_south(false);
-    assert(!memcmp(raw, g_bind_pad, sizeof raw));
-    assert(!memcmp(actions, g_act_pad, sizeof actions));
+    bind_settings_begin();
+    bind_settings_load("confirm_menu_south", "0");
+    bind_settings_loaded();
     bind_reset(BIND_DEV_PAD);
     act_reset();
 }
@@ -1801,7 +1801,7 @@ int main(void) {
     captures_allow_shared_action_inputs();
     host_pad_slots();
     swap_ab_sets_the_xbox_convention();
-    confirm_south_swaps_only_interact_and_cancel();
+    confirm_south_swaps_only_menus();
     names_and_groups();
     a_conversation_answer_does_not_jump();
     guard_rebind_updates_hidden_lock_on();

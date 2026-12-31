@@ -1983,10 +1983,10 @@ void build_items(void) {
                        [](const Item &, int x) { return tr(k_icons[x]); },
                        [](const Item &) { return g_settings.button_icons; },
                        [](const Item &, int x) { g_settings.button_icons = x; }, ICONS_AUTO));
-    // The confirm button (runtime/hle/bindings.c): the Switch layout (A on the east face button: Circle, Xbox B) or the
-    // south one (Cross, Xbox A). Only the confirm (Interact) and back (Cancel) actions swap; the layer stays.
+    // The confirm button in menus (runtime/hle/bindings.c): the Switch layout (A on the east face button: Circle,
+    // Xbox B) or the south one (Cross, Xbox A). Gameplay Interact and Cancel keep their own bindings.
     v.push_back(choice(P_CONTROLS, "Confirm button",
-                       "Which button confirms (A). The other goes back.",
+                       "Which button confirms in menus (A). The other goes back.",
                        [](const Item &) { return 2; },
                        [](const Item &, int x) {
                            static std::string s;

@@ -537,6 +537,7 @@ static int dlss_preset_of(const char *val) {
 void settings_load(void) {
     if (g_loaded) return;
     g_loaded = true;
+    bind_settings_begin();
 #ifdef __PROSPERO__
     char read_path[2048];
     FILE *f = NULL;
@@ -546,6 +547,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
 #endif
     if (!f) {
+        bind_settings_loaded();
         weather_load_forecast_options();
         handheld_first_setup();
         gyro_startup_overrides();
@@ -1227,6 +1229,7 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    bind_settings_loaded();
     weather_load_forecast_options();
     if (version < 2) {
         // internal resolution: a share of the display is now the upscaler's nearest mode (75%: Ultra Quality,

@@ -1304,6 +1304,12 @@ static int g_face[2][FACE_SLOTS];  // latched by generation(): per device (pad, 
 
 static bool in_play(void) { return g_site.pause_state && LD32(g_site.pause_state) == 0; }  // (not the pause menu, map)
 
+// The game's own menus and dialogues, where Controls > Confirm button swaps the raw Switch A/B prompts.
+static bool menu_ui(void) {
+    return framepace_title_ui() || framepace_menu_ui() || framepace_game_over_ui() || framepace_game_over_quit_ui() ||
+           (framepace_in_event() && framepace_dialogue_ui());
+}
+
 // A rune is out: the game asks about Activate rune. Its prompt fades in before the first time it asks and out after the
 // last, and while a rune is out it doesn't ask every frame: so the A prompt's label seen while it asked (any language)
 // stands for the rune whenever it is on screen, fading in or out included, and is remembered for the next time a rune
@@ -1458,15 +1464,13 @@ static void hud_diamond_sync(const int pos[4], bool a_rune_active) {
 }
 
 // Controls > Prompts follow action bindings (g_settings.prompts_follow); off: the Switch layer everywhere and the slot
-// in its own corner (put back if the setting goes off with the slot moved). The confirm-button swap of only Interact
-// and Cancel updates their A/B prompt icons in menus too and in play, even when that setting is off. The ledge prompt
+// in its own corner (put back if the setting goes off with the slot moved). Controls > Confirm button changes the A/B
+// prompt icons in menus and dialogues only; gameplay prompts keep the Interact and Cancel bindings. The ledge prompt
 // shows its own binding either way: Interact's button, which the Switch layer would show, does nothing there.
 static void resolve_face(void) {
     bool on = g_settings.prompts_follow, inplay = in_play(), play = on && inplay, ledge = inplay && ledge_out(), rune = play && !ledge && rune_out();
     bool cycle = play && !rune && act_cycle_live();
-    bool confirm = bind_confirm_south();
-    bool confirm_rune = confirm && inplay && act_asked_within(ACT_ACTIVATE_RUNE, RUNE_ASKED_MS);
-    bool confirm_cycle = confirm && inplay && act_cycle_live();
+    bool confirm_menu = bind_confirm_south() && menu_ui();
     // On a horse A, B and L are Speed up horse, Dismount and Pet horse, unless A has a prompt of its own up (#1947)
     const bool horse = play && !rune && !cycle && act_asked_within(ACT_HORSE_SPEED, HORSE_ASKED_MS);
     const bool horse_a = horse && !act_a_prompt_label();
@@ -1483,9 +1487,9 @@ static void resolve_face(void) {
         for (int i = 0; i < FACE_SLOTS; i++) {
             int layer = dev ? g_bind_key[BIND_A + i] : g_bind_pad[BIND_A + i];
             int h = (i < 4 ? play : shoulders) ? act_prompt_host(dev ? BIND_DEV_KEY : BIND_DEV_PAD, BIND_A + i) : -1;
-            if (dev == 0 && confirm) {
-                if (i == 0 && !confirm_rune && !confirm_cycle) h = g_act_pad[ACT_INTERACT];
-                else if (i == 1 && !confirm_cycle) h = g_act_pad[ACT_CANCEL];
+            if (dev == 0 && confirm_menu) {
+                if (i == 0) h = SDL_GAMEPAD_BUTTON_SOUTH;
+                else if (i == 1) h = SDL_GAMEPAD_BUTTON_EAST;
             }
             if ((rune || ledge) && i == 0) {
                 const int d = dev ? BIND_DEV_KEY : BIND_DEV_PAD;

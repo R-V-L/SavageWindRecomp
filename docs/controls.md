@@ -3,7 +3,8 @@
 [Back to the README](../README.md)
 
 Any controller SDL knows works, by button position; one with a gyroscope (DualSense, DualShock 4, Switch controllers,
-Steam Deck) also aims and tilts by motion.
+Steam Deck) also aims and tilts by motion. Controls > Confirm button picks which face button confirms in the game's
+menus and dialogues (Cross or Circle); gameplay Interact and Cancel keep their own bindings.
 
 Controller buttons, sticks and motion only control the game while its window has focus. Switching away releases held
 inputs; returning reads the controller's current state. Controls > Allow Controller in background changes this so the

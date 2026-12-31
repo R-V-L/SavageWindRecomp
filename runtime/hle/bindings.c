@@ -324,24 +324,33 @@ bool bind_is_default_slot(int dev, int slot) {
                                  (g_bind_key[slot] == k_def_key[slot] && g_bind_key2[slot] == 0);
 }
 
-// The confirm button (Controls page): the controller's east face button is Switch A (Circle on a PlayStation pad: the
-// Switch layout, the default) or its south one (Cross). Only the Interact (confirm) and Cancel (back) actions swap;
-// the raw Switch layer and every other action stay as they are (savagewind.ini act_pad_* lines).
-bool bind_confirm_south(void) { return g_act_pad[ACT_INTERACT] == SDL_GAMEPAD_BUTTON_SOUTH; }
+// Controls > Confirm button is menu-only: south (Cross) confirms and east (Circle) goes back in the game's menus and
+// dialogues; gameplay Interact/Cancel bindings stay as they are. The old implementation stored it by swapping those two
+// actions; bind_settings_loaded migrates such an ini once.
+static bool confirm_menu_south, confirm_menu_saved;
+bool bind_confirm_south(void) { return confirm_menu_south; }
 void bind_set_confirm_south(bool south) {
-    if (bind_confirm_south() == south) return;
-    act_set(BIND_DEV_PAD, ACT_INTERACT, south ? SDL_GAMEPAD_BUTTON_SOUTH : ACT_FOLLOW);
-    act_set(BIND_DEV_PAD, ACT_CANCEL, south ? SDL_GAMEPAD_BUTTON_EAST : ACT_FOLLOW);
-    LOG("[input] confirm button: %s (Interact %s, Cancel %s)\n", south ? "south" : "east (Switch layout)",
-        k_pad_ini[g_act_pad[ACT_INTERACT]], k_pad_ini[g_act_pad[ACT_CANCEL]]);
+    if (confirm_menu_south == south) return;
+    confirm_menu_south = south;
+    LOG("[input] confirm button in menus: %s\n", south ? "south" : "east (Switch layout)");
 }
 uint64_t bind_confirm_menu_buttons(uint64_t buttons, uint32_t host_buttons) {
-    if (!bind_confirm_south()) return buttons;
+    if (!confirm_menu_south) return buttons;
     uint64_t out = buttons & ~((1ull << BIND_A) | (1ull << BIND_B));
-    const int a = g_act_pad[ACT_INTERACT], b = g_act_pad[ACT_CANCEL];
-    if (a >= 0 && a < PADB_HOST_COUNT && (host_buttons >> a & 1)) out |= 1ull << BIND_A;
-    if (b >= 0 && b < PADB_HOST_COUNT && (host_buttons >> b & 1)) out |= 1ull << BIND_B;
+    if (host_buttons >> SDL_GAMEPAD_BUTTON_SOUTH & 1) out |= 1ull << BIND_A;
+    if (host_buttons >> SDL_GAMEPAD_BUTTON_EAST & 1) out |= 1ull << BIND_B;
     return out;
+}
+void bind_settings_begin(void) { confirm_menu_saved = false; confirm_menu_south = false; }
+void bind_settings_loaded(void) {
+    if (confirm_menu_saved) return;
+    if (g_act_pad[ACT_INTERACT] == SDL_GAMEPAD_BUTTON_SOUTH && g_act_pad[ACT_CANCEL] == SDL_GAMEPAD_BUTTON_EAST &&
+        g_act_pad2[ACT_INTERACT] == ACT_NONE && g_act_pad2[ACT_CANCEL] == ACT_NONE) {
+        confirm_menu_south = true;
+        act_set(BIND_DEV_PAD, ACT_INTERACT, ACT_FOLLOW);
+        act_set(BIND_DEV_PAD, ACT_CANCEL, ACT_FOLLOW);
+        LOG("[input] confirm button in menus: south (migrated from the old Interact/Cancel swap)\n");
+    }
 }
 
 
@@ -603,6 +612,11 @@ bool bind_capture_event(const SDL_Event *e) {
 static bool act_settings_load(const char *key, const char *val);
 static void act_migrate(int dev, int slot);
 bool bind_settings_load(const char *key, const char *val) {
+    if (!strcmp(key, "confirm_menu_south")) {
+        confirm_menu_south = atoi(val) != 0;
+        confirm_menu_saved = true;
+        return true;
+    }
     if (!strncmp(key, "act_", 4)) return act_settings_load(key, val);
     bool pad2 = !strncmp(key, "bind_pad2_", 10), kb2 = !strncmp(key, "bind_key2_", 10);
     if (pad2 || kb2) {
@@ -651,6 +665,7 @@ bool bind_settings_load(const char *key, const char *val) {
 
 static void act_settings_save(FILE *f);
 void bind_settings_save(FILE *f) {
+    if (confirm_menu_south) fprintf(f, "confirm_menu_south = 1\n");
     act_settings_save(f);
     for (int i = 0; i < BIND_KEY_COUNT; i++)
         if (bind_pad_slot(i) && g_bind_pad[i] != k_def_pad[i] && g_bind_pad[i] >= -1 && g_bind_pad[i] < PADB_HOST_COUNT)
