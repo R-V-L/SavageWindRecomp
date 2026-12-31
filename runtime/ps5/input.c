@@ -1035,6 +1035,12 @@ SDL_JoystickID *SDL_GetGamepads(int *count) {
     return ids;
 }
 void SDL_free(void *mem) { free(mem); }
+char *SDL_strdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
 SDL_SensorID *SDL_GetSensors(int *count) { if (count) *count = 0; return NULL; }
 SDL_SensorType SDL_GetSensorTypeForID(SDL_SensorID sensor_id) { (void)sensor_id; return SDL_SENSOR_ACCEL; }
 SDL_Sensor *SDL_OpenSensor(SDL_SensorID sensor_id) { (void)sensor_id; return NULL; }
@@ -1056,6 +1062,16 @@ void SDL_CloseGamepad(SDL_Gamepad *gamepad) {  // (the pad handle stays this fil
 }
 static bool ours(SDL_Gamepad *gamepad) { return gamepad == &g_gamepad && g_pad.present && g_open_id == g_pad.id; }
 SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *gamepad) { return gamepad == &g_gamepad ? g_open_id : 0; }
+SDL_Gamepad *SDL_GetGamepadFromID(SDL_JoystickID id) { return g_pad.present && id == g_pad.id ? &g_gamepad : NULL; }
+SDL_GUID SDL_GetGamepadGUIDForID(SDL_JoystickID id) {
+    SDL_GUID g = {{0}};
+    if (g_pad.present && id == g_pad.id) {
+        g.data[0] = 0x05; g.data[1] = 0x4c; g.data[2] = 0x0c; g.data[3] = 0xe6;  // Sony DualSense
+    }
+    return g;
+}
+char *SDL_GetGamepadMappingForID(SDL_JoystickID id) { (void)id; return NULL; }
+bool SDL_SetGamepadMapping(SDL_JoystickID id, const char *mapping) { (void)id; (void)mapping; return false; }
 const char *SDL_GetGamepadName(SDL_Gamepad *gamepad) { return gamepad ? "DualSense Wireless Controller" : NULL; }
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad) {
     return gamepad ? SDL_GAMEPAD_TYPE_PS5 : SDL_GAMEPAD_TYPE_UNKNOWN;

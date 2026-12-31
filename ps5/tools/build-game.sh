@@ -142,7 +142,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/ps5/heap_arenas.c runtime/ps5/dynamic_resolution.c runtime/ps5/control_memory.c \
     runtime/ps5/libc_aliases.S \
     build/ps5/game-gen/vk_globals.c \
-    runtime/assists.c runtime/audio_out.c runtime/champion_staged_recharge.c runtime/color_grade.c runtime/console_core.c runtime/control.c runtime/control_cells.c \
+    runtime/assists.c runtime/audio_out.c runtime/champion_staged_recharge.c runtime/color_grade.c runtime/confirm_button.c runtime/console_core.c runtime/control.c runtime/control_cells.c \
     runtime/control_fly.c runtime/control_game.c runtime/control_input.c runtime/control_mem.c runtime/control_prof.c \
     runtime/control_settings.c runtime/control_tp.c runtime/draw_distance.c runtime/memscan.c runtime/memscan_os.c \
     runtime/pc_cursor.c runtime/pc_gyro_scene.c \
@@ -153,8 +153,8 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/game_over.c runtime/gamefs.c runtime/light_colour.c runtime/map_pins.c runtime/map_strip.c runtime/prompt_text.c \
     runtime/discord_rpc.c runtime/dsu.c runtime/free_sprint.c runtime/link_perks.c runtime/game_flags.c runtime/game_place.c \
     runtime/pinyin.c \
-    runtime/improved_horse.c runtime/items.c runtime/ksync.c runtime/mods.c runtime/music_volume.c \
-    runtime/place_display.c runtime/prof.c runtime/prof_sampler.c runtime/quick_drop.c runtime/quick_drop_action.c \
+    runtime/improved_horse.c runtime/items.c runtime/ksync.c runtime/loading_hold.c runtime/looks.c runtime/mods.c runtime/more_armor.c runtime/music_volume.c \
+    runtime/place_display.c runtime/pouch_room.c runtime/prof.c runtime/prof_sampler.c runtime/quick_drop.c runtime/quick_drop_action.c \
     runtime/quick_inventory_sort.c runtime/quick_replace.c runtime/rupees.c runtime/shrine_sensor.c runtime/sure_footed.c \
     runtime/menu_wrap.c \
     runtime/ui_layout.c runtime/weather.c \
@@ -163,7 +163,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/tilinkbeats.c runtime/tilinkbeats_cycle.c runtime/tilinkbeats_files.c runtime/tilinkbeats_fm.c runtime/tilinkbeats_media.c \
     runtime/benchmark_ps5.c runtime/dispatch.c runtime/fnprof.c runtime/frametime.c runtime/ipc.c runtime/kernel.c \
     runtime/loader.c runtime/imageload.c \
-    runtime/platform/paths_ps5.c runtime/settings.c runtime/language.c runtime/arabic.cpp runtime/sampler.c runtime/storage_ps5.c \
+    runtime/platform/paths_ps5.c runtime/settings.c runtime/language.c runtime/arabic.cpp runtime/sampler.c runtime/start_watch.c runtime/storage_ps5.c \
     runtime/romfs_build.c runtime/romfs_image.c ps5/storagebroker/client.c ps5/storagebroker/startup.c \
     runtime/hle/heaps.c runtime/hle/setjmp.c runtime/hle/pl.c runtime/hle/yaz0.c runtime/hle/vibration.c runtime/hle/vi.c \
     runtime/hle/nvn_boot.c runtime/hle/framepace.c runtime/hle/motion.c runtime/hle/swkbd.c \
@@ -179,7 +179,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/nvn/shader_archive.c runtime/nvn/smaa_data.c runtime/nvn/tegra.c runtime/nvn/maxwell/translate.c \
     runtime/nvn/vulkan/benchmark_load.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/contact.c runtime/nvn/vulkan/device.c runtime/nvn/vulkan/exec.c runtime/nvn/vulkan/exec_desc.c runtime/nvn/vulkan/exec_memory.c runtime/nvn/vulkan/textures.c \
     runtime/nvn/vulkan/cascade_blend.c runtime/nvn/vulkan/dlss.c runtime/nvn/vulkan/exec_copy.c runtime/nvn/vulkan/exec_feedback.c \
-    runtime/nvn/vulkan/hdr.c runtime/nvn/vulkan/hdr_psycho.c runtime/nvn/vulkan/raytrace.c runtime/nvn/vulkan/reflex.c runtime/nvn/vulkan/rt_spike.c \
+    runtime/nvn/vulkan/hdr.c runtime/nvn/vulkan/hdr_psycho.c runtime/nvn/vulkan/raytrace.c runtime/nvn/vulkan/reflex.c runtime/nvn/vulkan/rt_glass.c runtime/nvn/vulkan/rt_glass_keys.c runtime/nvn/vulkan/rt_spike.c \
     runtime/nvn/vulkan/textrack.c runtime/nvn/vulkan/xess.cpp \
     runtime/nvn/vulkan/shaders.c runtime/nvn/vulkan/spirv.c runtime/nvn/vulkan/precompile.c \
     runtime/nvn/vulkan/rprof.c runtime/nvn/vulkan/vram.c runtime/nvn/vulkan/actor_draws.c runtime/nvn/vulkan/tex_async.c \
@@ -187,7 +187,7 @@ app=$(bash ps5/tools/build-title.sh "$title_name" \
     runtime/nvn/vulkan/mihawk.cpp "${mh_sources[@]}" "${ffx_sources[@]}" \
     runtime/services/acc.c runtime/services/actor_patch.c runtime/services/am.c runtime/services/archive.c runtime/services/armor_look.c runtime/services/audio.c \
     runtime/services/fs.c runtime/services/formats.c runtime/services/hid_set.c runtime/services/nfp.c \
-    runtime/services/misc.c runtime/services/native_save_history.c runtime/services/save_convert.c runtime/services/time.c \
+    runtime/services/misc.c runtime/services/native_save_history.c runtime/services/save_convert.c runtime/services/time.c runtime/services/voice_cache.c \
     runtime/services/test_warp.c runtime/update_crypto.c | tee /dev/stderr | tail -n 1)
 cp "$broker" "$app/storagebroker.elf"
 # The button prompts' label font (runtime/nvn/glyphs.c: rt_resource, /app0), with its licence
@@ -212,6 +212,7 @@ cp ps5/REAL-ESRGAN-LICENSE.txt "$app/REAL-ESRGAN-LICENSE.txt"
 cp ps5/sce_sys/icon0.png "$app/home-art-original-icon0.png"
 cp "$ncnn/src/LICENSE.txt" "$app/NCNN-LICENSE.txt"
 cp "$bc7/LICENSE" "$app/BC7ENC-LICENSE.txt"
+cp third_party/sweetfx/LICENSE "$app/SweetFX-LICENSE.txt"
 if [[ $variant == console ]]; then
     includes="$app/gamecode-include"
     mkdir -p "$includes/runtime"

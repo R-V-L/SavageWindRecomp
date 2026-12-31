@@ -3,6 +3,9 @@
 // as the desktop does without the DLLs.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../nvn/vulkan/fsr_api.h"
+extern "C" {
+#include "../nvn/output_scale.h"
+}
 
 extern "C" {
 bool fsr_api_present(void) { return false; }
@@ -13,5 +16,6 @@ bool fsr_api_dispatch(const Fsr3Dispatch *d, int major) { (void)d; (void)major; 
 void fsr_api_destroy(void) {}
 void fsr_api_image_gone(VkImage image) { (void)image; }
 bool fsr4_available(void) { return false; }
+int fsr4_state(void) { return FSR4_NOT_AMD; }
 bool fsr3_api_wanted(void) { return false; }
 }

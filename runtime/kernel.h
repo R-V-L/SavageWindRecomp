@@ -2,6 +2,7 @@
 #pragma once
 #include <setjmp.h>
 
+#include "game_memory.h"
 #include "ksync.h"
 #include "rt.h"
 
@@ -127,7 +128,12 @@ uint64_t kernel_heap_size(void);  // bytes from HEAP_BASE set by SetHeapSize
 typedef struct { uint32_t handle; int prio, core; uint64_t entry; KTimes times; } KThreadTimes;
 int kernel_thread_times(KThreadTimes *out, int max);
 void kernel_romfs_read_done(uint64_t ns, uint64_t bytes);  // runtime/services/fs.c: a RomFS read for the calling thread
-void kernel_memory_setup(int mb);  // game_memory_mb (0: the game's own 3120 MB); once, at start, before the renderer
+void kernel_memory_setup(int mb, int ram_mb);  // game_memory_mb (0: the game's own 3120 MB); once, at start, before the renderer
+void kernel_memory_card(const GameMemoryCard *card);  // the renderer's card, before it uses the sizes: Maximum may not be for it
+bool kernel_memory_changed(int mb);  // game_memory_mb isn't what this process started with: it takes another start
+bool kernel_memory_notice(int mb);  // with game_memory_mb at mb: More memory for HD textures would help here (textures don't fit)
+int kernel_memory_free_mb(void);  // free at this process's start, for GAME_MEMORY_FREE
+GameMemoryWhy kernel_memory_maximum_why(void);  // why this PC can't have Maximum (Mods > More memory for HD textures)
 uint64_t rt_game_heap_size(void);  // the heap the game asks for (tools/patches.py _game_heap_size)
 uint64_t rt_game_heap_grow(uint64_t size);  // a resource heap's size with game_memory_mb (tools/patches.py _game_heap_grow)
 uint64_t rt_game_texture_pool(uint64_t size);  // the models' texture pool with game_memory_mb (the same)

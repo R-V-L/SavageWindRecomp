@@ -161,11 +161,17 @@ SDL_SensorType SDL_GetSensorTypeForID(SDL_SensorID sensor_id);
 SDL_Sensor *SDL_OpenSensor(SDL_SensorID sensor_id);
 void SDL_CloseSensor(SDL_Sensor *sensor);
 const char *SDL_GetSensorName(SDL_Sensor *sensor);
+typedef struct { uint8_t data[16]; } SDL_GUID;
 SDL_JoystickID *SDL_GetGamepads(int *count);  // (SDL_free the list)
 void SDL_free(void *mem);
+char *SDL_strdup(const char *s);
 SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID instance_id);
 void SDL_CloseGamepad(SDL_Gamepad *gamepad);
+SDL_Gamepad *SDL_GetGamepadFromID(SDL_JoystickID instance_id);
 SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *gamepad);
+SDL_GUID SDL_GetGamepadGUIDForID(SDL_JoystickID instance_id);
+char *SDL_GetGamepadMappingForID(SDL_JoystickID instance_id);
+bool SDL_SetGamepadMapping(SDL_JoystickID instance_id, const char *mapping);
 const char *SDL_GetGamepadName(SDL_Gamepad *gamepad);
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad);
 SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID instance_id);

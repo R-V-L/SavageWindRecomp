@@ -54,7 +54,7 @@ title_files = (
     'network.fgw', 'MihawkGen-LICENSE.md', 'MihawkGen-THIRD_PARTY_NOTICES.txt',
     'FidelityFX-LICENSE.txt', 'realesr-animevideov3-x2.param', 'realesr-animevideov3-x4.param',
     'realesr-animevideov3-x4.bin', 'REAL-ESRGAN-LICENSE.txt', 'NCNN-LICENSE.txt',
-    'BC7ENC-LICENSE.txt', 'LLVM-LICENSE.txt', 'Capstone-LICENSE.txt', 'Capstone-LLVM-LICENSE.txt',
+    'BC7ENC-LICENSE.txt', 'SweetFX-LICENSE.txt', 'LLVM-LICENSE.txt', 'Capstone-LICENSE.txt', 'Capstone-LLVM-LICENSE.txt',
 )
 files = {f'PPSA90212/{name}': contents(APP / name) for name in title_files}
 lock = {}
@@ -105,7 +105,7 @@ notices = (
     'LIBTOOLCHAIN.txt', 'LLVM.txt', 'LZ4.txt', 'MBEDTLS.txt', 'MBEDTLS-APACHE.txt', 'MESA.txt',
     'MESA-LINUX-SYSCALL.txt', 'MIHAWKGEN.txt', 'MIHAWKGEN-THIRD-PARTY.txt', 'NCNN.txt',
     'NLOHMANN-JSON.txt', 'NSTOOL.txt', 'OPENSANS.txt', 'PS5-PAYLOAD-SDK.txt',
-    'REAL-ESRGAN.txt', 'SAVAGE-WIND.txt', 'SHADERC.txt', 'SMAA.txt', 'SPIRV-HEADERS.txt',
+    'REAL-ESRGAN.txt', 'SAVAGE-WIND.txt', 'SHADERC.txt', 'SMAA.txt', 'SPIRV-HEADERS.txt', 'SWEETFX.txt',
     'SPIRV-TOOLS.txt', 'STB-IMAGE.txt', 'STB-IMAGE-WRITE.txt', 'THIRD_PARTY_NOTICES.txt',
     'VMA.txt', 'ZLIB.txt',
 )

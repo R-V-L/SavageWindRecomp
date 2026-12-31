@@ -92,6 +92,16 @@ runtime/main.c boot jpeg_debug_init
 runtime/main.c boot language_booted
 runtime/main.c boot rupees_start
 runtime/main.c boot settings_load
+runtime/main.c export_pipeline_seed ui_window_init
+runtime/main.c main boot_splash_start
+runtime/main.c main crash_handler_install
+runtime/main.c main fs_manual_history_start
+runtime/main.c main launcher_swmm_mods_apply
+runtime/main.c main rt_version
+runtime/main.c main rtr_restart_needed
+runtime/main.c main save_backup_at_start
+runtime/main.c main ui_window_init_hidden
+runtime/main.c precompile_shaders ui_window_init
 runtime/main.c rtld_init_main rt_title_menu_prepare
 runtime/main.c teardown nvn_queue_idle
 runtime/main.c teardown prof_shutdown
@@ -166,9 +176,6 @@ runtime/ui_layout.c ui_scope_up framepace_game_frame
 # PS5 port: pre-existing local code, same rule applies to new code.
 runtime/frametime.c ft_frame renderer_present_count
 runtime/hle/framepace.c rt_vfr_update ps5_startup_mark
-runtime/main.c if rt_version
-runtime/main.c if vk_pipeline_cache_save
-runtime/main.c if vk_pso_prewarm_running
 runtime/nvn/vulkan/device.c create_swapchain ps5_output_extent
 runtime/nvn/vulkan/device.c fg_capture_poll blood_moon_frame
 runtime/nvn/vulkan/device.c fg_capture_poll boot_splash_active
@@ -273,6 +280,7 @@ runtime/nvn/vulkan/exec.c renderer_stats save_view_png
 runtime/nvn/vulkan/exec.c renderer_stats scene_camera_and_depth
 runtime/nvn/vulkan/exec.c renderer_stats scene_camera_world
 runtime/nvn/vulkan/exec.c renderer_stats scene_composite
+runtime/nvn/vulkan/exec.c renderer_stats scene_look
 runtime/nvn/vulkan/exec.c renderer_stats scene_post
 runtime/nvn/vulkan/exec.c renderer_stats scissor_rect
 runtime/nvn/vulkan/exec.c renderer_stats shader_code_hash
@@ -282,6 +290,7 @@ runtime/nvn/vulkan/exec.c renderer_stats snap_pass_now
 runtime/nvn/vulkan/exec.c renderer_stats snapshots_invalidate_clear
 runtime/nvn/vulkan/exec.c renderer_stats stage_layouts
 runtime/nvn/vulkan/exec.c renderer_stats texture_info_
+runtime/nvn/vulkan/exec.c renderer_stats tonemap_prog_build
 runtime/nvn/vulkan/exec.c renderer_stats ui_scope_frame_up
 runtime/nvn/vulkan/exec.c renderer_stats vk_end_pass_at
 runtime/nvn/vulkan/exec.c renderer_stats vk_frame_counter

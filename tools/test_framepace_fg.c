@@ -10,6 +10,7 @@ GameSites g_site;
 Settings g_settings;
 volatile int g_movie_playing, g_movie_fps;
 uint64_t g_fs_vfr;
+uint64_t g_heap_max;
 int16_t g_bind_pad[BIND_KEY_COUNT];
 static float g_hz;
 float winsize_refresh_rate(void) { return g_hz; }

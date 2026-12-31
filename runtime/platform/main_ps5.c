@@ -8,7 +8,9 @@
 #include "../nvn/hd_ui_generate.h"
 #include "../nvn/precompile.h"
 #include "../paths.h"
+#include "../pouch_room.h"
 #include "../settings.h"
+#include "../start_watch.h"
 #include "../storage_ps5.h"
 #include "fd_census.h"
 #include "home_art_gate.h"
@@ -547,6 +549,7 @@ int main(void) {
     fs_title_version_patch();
     ps5_startup_mark("fs_title_version_patch finished");
     settings_load();
+    pouch_room_init();
     ps5_startup_mark("settings loaded");
     ps5_log_init(g_settings.log_sync);
     control_init();
@@ -595,6 +598,7 @@ int main(void) {
     if (g_settings.startup_splash) ps5_startup_splash_start();
     fprintf(stderr, "[ps5] entering linked game code at %llx\n", (unsigned long long)start);
     ps5_startup_mark("entering game code");
+    start_watch_begin();
     kernel_run_main(thread, thread->handle, 0, sdk, game, fini);
     extern int ui_run(void);  // (its window loop; the window is up)
     ui_run();
