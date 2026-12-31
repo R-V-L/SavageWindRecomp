@@ -105,6 +105,21 @@ static const Site definitions[] = {
             "94000000/fc000000 b4000000/ff00001f b9401a60"
             , 0},
     }},
+    {"inventory_apply_equip", "code", {
+        {
+            "a9bc7bfd f9000bf7 a90257f6 a9034ff4 "
+            "910003fd 90000008/9f00001f aa0003f3 f9400108/ffc003ff "
+            "f9400100 94000000/fc000000 b4000000/ff00001f 90000008/9f00001f "
+            "91000108/ffc003ff f9400114"
+            , 0},
+    }},
+    {"equip_models_ready", "call", {
+        {
+            "a9bf7bfd 910003fd 94000000/fc000000 36000000/fff8001f "
+            "94000000/fc000000 36000000/fff8001f 90000008/9f00001f 91000108/ffc003ff "
+            "f9400108 b94a7908"
+            , 2},
+    }},
     {"pouch_equip_armor", "code", {
         {
             "a9bd7bfd a90157f6 a9024ff4 910003fd "
@@ -880,11 +895,25 @@ static const Site definitions[] = {
             "f9400129/ffc003ff 90000005/9f00001f"
             , 3},
     }},
+    {"as_mark", "code", {
+        {
+            "52800028 aa1303e1 9a8a0136 910022c0 "
+            "790002d5 790006c8 94000000/fc000000 b9001adf "
+            "bd001ec8 3943de88"
+            , 4},
+    }},
     {"climb_grip_still", "code", {
         {
             "bd49bd23 3dc017e5 3940b6a9 3d800be5 "
             "2d538500 1e214002 1e202008 1e22cc02"
             , 0},
+    }},
+    {"water_check_gap", "code", {
+        {
+            "540001a0 7100051f 54000080 350001e8 "
+            "bd41b800 14000003 f9404808 bd407d00 "
+            "1e202008 1a9fd7e0"
+            , 7},
     }},
     {"snd_frame_floor", "code", {
         {
@@ -960,6 +989,24 @@ static const Site definitions[] = {
             "a9075ff8 a90857f6 a9094ff4 910163fd "
             "90000016/9f00001f"
             , 0},
+    }},
+    {"load_steps_call", "code", {
+        {
+            "12000001 aa1303e0 94000000/fc000000 14000000/fc000000 "
+            "f94002a0 94000000/fc000000 b949ae68"
+            , 2},
+    }},
+    {"load_step", "ref", {
+        {
+            "90000018/9f00001f f9415660 b9400308/ffc003ff 35000008/ff00001f "
+            "b5000000/ff00001f"
+            , 2},
+    }},
+    {"load_world", "got", {
+        {
+            "90000015/9f00001f aa0003f3 f94002b5/ffc003ff f94002a8 "
+            "b4000008/ff00001f b94a5909"
+            , 2},
     }},
     {"pause_state", "ref", {
         {
@@ -1533,6 +1580,18 @@ static const Site definitions[] = {
         {
             "52000017 14000000/fc000000 aa1503e0 52800081 "
             "2a1f03e2 94000000/fc000000 0b140008 7101911f"
+            , 0},
+    }},
+    {"pouch_room", "code", {
+        {
+            "aa1303e0 94000000/fc000000 14000000/fc000000 9101a2a1 "
+            "aa1503e0 aa1603e2 2a1403e3 94000000/fc000000"
+            , 0},
+    }},
+    {"pouch_load_item", "code", {
+        {
+            "94000000/fc000000 f9400348 b4000008/ff00001f 3400001c/ff00001f "
+            "7100239f 54000001/ff00001f b9400ff8 9100a3e0"
             , 0},
     }},
     {"bullet_time_ok", "code", {
@@ -2656,6 +2715,12 @@ static const Site definitions[] = {
             "a9024ff4 910003fd 39406008 9104c015"
             , 0},
     }},
+    {"malice_draw", "code", {
+        {
+            "3962c2a8 52800069 6a28013f 54000000/ff00001f "
+            "b94002b9 7100073f 5400000b/ff00001f aa1f03fa"
+            , 0},
+    }},
     {"game_ui_heap", "code", {
         {
             "52a03800 90000008/9f00001f 90000009/9f00001f 91000129/ffc003ff "
@@ -2864,6 +2929,7 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"sensor_plus_get", "sensor_compendium_get"},
     {"arabic_reader", "arabic_print", "arabic_lines", "arabic_glyph", "arabic_begin", "arabic_end", "arabic_layouter"},
     {"equip_set_open", "equip_set_layout_equip", "equip_set_layout_remove", "equip_set_text_equip", "equip_set_text_remove", "equip_set_choose", "equip_set_answer", "pouch_equip_armor", "armor_series", "inventory_equip_preview", "inventory_preview_owner"},
+    {"inventory_apply_equip", "equip_models_ready"},
     {"korok_radar_begin", "korok_radar_update", "korok_search", "korok_search_npc", "korok_search_linked", "korok_panel_focus", "korok_panel_select", "korok_picker_tick", "korok_panel_set_text", "korok_panel_messages", "korok_slate_state", "korok_shrine_mode", "korok_actor_get", "korok_actor_set", "korok_picker_open", "korok_guides", "korok_guide_add", "korok_guide_sensor"},
     {"native_history_tick", "native_history_focus", "native_history_mode", "native_history_open", "native_history_pick", "native_history_button", "native_history_accept"},
     {"history_pause_poll", "history_title_update", "history_slot_info", "history_save_manager", "history_dialog_row", "history_dialog_slot", "history_dialog_done", "history_dialog_confirmed"},
@@ -2885,7 +2951,9 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"kf_angle"},
     {"demo_move_arrive"},
     {"as_trigger_wait"},
+    {"as_mark"},
     {"climb_grip_still"},
+    {"water_check_gap"},
     {"rail_point_radius"},
     {"fx_shader_step"},
     {"phys_tick", "phys_tick_mt", "phys_motion_tick", "phys_motion_tick_c"},
@@ -2924,6 +2992,7 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"no_wear_hit", "no_wear_ret"},
     {"link_life_store", "link_life_tick"},
     {"stamina_store", "bow_slow_cost"},
+    {"load_steps_call", "load_step", "load_world"},
     {"just_avoid_time_side_step", "just_avoid_time_back_jump"},
     {"guard_just_enter", "guard_just_calc", "guard_just_window"},
     {"guard_just_read"},
@@ -2931,6 +3000,7 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"camera_squat_idle", "camera_enter_start", "camera_exit_finished", "camera_exit_active", "camera_leave"},
     {"horse_crash", "horse_stop_check"},
     {"horse_ride", "horse_stick_scale", "horse_play_rate"},
+    {"pouch_room", "pouch_load_item"},
     {"arrow_stack_full"},
     {"bullet_time_ok"},
     {"demo_skip_state"},
@@ -2957,6 +3027,7 @@ static const std::vector<std::vector<std::string>> optional_groups = {
     {"game_save_buffer"},
     {"game_shrine_buffer", "game_shrine_heap"},
     {"game_resource_s", "game_resource_l", "game_starter_pack", "game_starter_pack_title"},
+    {"malice_draw"},
     {"texture_retry"},
     {"game_ui_heap", "game_ui_heap_b"},
     {"game_havok_heap", "game_physics_system", "game_physics_temp", "game_physics_temp_low"},
@@ -3053,6 +3124,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"equip_set_text_remove", 0x7000e58cc8ULL},
         {"equip_set_choose", 0x7000e59984ULL},
         {"equip_set_answer", 0x7000e40a28ULL},
+        {"inventory_apply_equip", 0x7000e38600ULL},
+        {"equip_models_ready", 0x7000e89090ULL},
         {"pouch_equip_armor", 0x7000d96fd8ULL},
         {"inventory_equip_preview", 0x7000e3c2d0ULL},
         {"inventory_preview_owner", 0x7001e15fb8ULL},
@@ -3186,7 +3259,9 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"phys_solver_steps", 0x700156f930ULL},
         {"demo_move_arrive", 0x7000c711dcULL},
         {"as_trigger_wait", 0x700077cb64ULL},
+        {"as_mark", 0x70014a5b80ULL},
         {"climb_grip_still", 0x70011d9f74ULL},
+        {"water_check_gap", 0x700080d690ULL},
         {"rail_point_radius", 0x7000c89d4cULL},
         {"kf_angle", 0x70012d57fcULL},
         {"phys_tick", 0x70000f5e20ULL},
@@ -3207,6 +3282,9 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"persp_unproject_x", 0x7000eb4b58ULL},
         {"persp_own_begin", 0x70010bb2ecULL},
         {"persp_own_end", 0x70010bb478ULL},
+        {"load_steps_call", 0x7000c3ec70ULL},
+        {"load_step", 0x7001e11d84ULL},
+        {"load_world", 0x7001e57bd8ULL},
         {"pause_state", 0x7001e1611cULL},
         {"tp_gate", 0x70010b7a40ULL},
         {"event_mgr", 0x7001e3a638ULL},
@@ -3283,6 +3361,7 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"game_shrine_buffer", 0x700156087cULL},
         {"game_shrine_heap", 0x7000d0389cULL},
         {"texture_retry", 0x700131ed0cULL},
+        {"malice_draw", 0x7001252748ULL},
         {"game_ui_heap", 0x7000e612ecULL},
         {"game_ui_heap_b", 0x7000e61348ULL},
         {"game_havok_heap", 0x700156dfc8ULL},
@@ -3342,6 +3421,8 @@ static const std::map<std::string, std::map<std::string, U>> known = {
         {"horse_stick_scale", 0x70006b1cf4ULL},
         {"horse_play_rate", 0x70006b218cULL},
         {"arrow_stack_full", 0x7000d913ecULL},
+        {"pouch_room", 0x7000d913ccULL},
+        {"pouch_load_item", 0x7000d903d0ULL},
         {"bullet_time_ok", 0x7000cda080ULL},
         {"demo_skip_state", 0x7000d0a2e4ULL},
         {"rain_slip", 0x70011d9a9cULL},

@@ -307,6 +307,20 @@ def expr(n):
                 return helper + '(ctx, ' + ', '.join(args) + ')'
             if name in ('adrp_page', 'sext', '_sub_sp'):
                 return name + '(' + ', '.join(expr(x) for x in n.args) + ')'
+            if name == 'all' and len(n.args) == 1 and isinstance(n.args[0], ast.GeneratorExp):
+                ge = n.args[0]
+                assert len(ge.generators) == 1
+                comp = ge.generators[0]
+                assert isinstance(comp.iter, ast.Call) and isinstance(comp.iter.func, ast.Name) and \
+                       comp.iter.func.id == 'enumerate' and len(comp.iter.args) == 1
+                seq = expr(comp.iter.args[0])
+                assert isinstance(comp.target, ast.Tuple) and len(comp.target.elts) == 2 and \
+                       all(isinstance(e, ast.Name) for e in comp.target.elts)
+                vi = ident(comp.target.elts[0].id)
+                vw = ident(comp.target.elts[1].id)
+                return ('([&]() { for (size_t ' + vi + ' = 0; ' + vi + ' < ' + seq + '.size(); ++' + vi +
+                        ') { auto ' + vw + ' = ' + seq + '[' + vi + ']; if (!(' + expr(ge.elt) +
+                        ')) return false; } return true; }())')
             if name == 'tuple' and len(n.args) == 1 and isinstance(n.args[0], ast.GeneratorExp):
                 ge = n.args[0]
                 assert len(ge.generators) == 1
@@ -380,7 +394,7 @@ def expr(n):
         if len(n.ops) == 1 and isinstance(n.ops[0], (ast.Is, ast.IsNot)) and \
                 isinstance(n.comparators[0], ast.Constant) and n.comparators[0].value is None:
             test = expr(n.left) + '.has_value()'
-            return test if isinstance(n.ops[0], ast.Is) else '(!' + test + ')'
+            return '(!' + test + ')' if isinstance(n.ops[0], ast.Is) else test
         ops = {ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=', ast.Gt: '>', ast.GtE: '>='}
         values = [n.left] + n.comparators
 
@@ -403,6 +417,8 @@ def expr(n):
             return '(' + left + '.has_value() ? *' + left + ' : ' + expr(n.orelse) + ')'
         return '(' + expr(test) + ' ? ' + expr(n.body) + ' : ' + expr(n.orelse) + ')'
     if isinstance(n, ast.Tuple):
+        if any(isinstance(x, ast.Constant) and x.value is None for x in n.elts):
+            return 'std::vector<std::optional<uint64_t>>{' + ', '.join(expr(x) for x in n.elts) + '}'
         return 'std::vector<uint64_t>{' + ', '.join(expr(x) for x in n.elts) + '}'
     raise ValueError(ast.dump(n))
 

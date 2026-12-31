@@ -968,6 +968,19 @@ static std::string _native_history_tick(const PatchContext &ctx, uint64_t a)
         hex(target).substr(2) +
         std::string("(c); }"));
 }
+static std::string _load_steps_call(const PatchContext &ctx, uint64_t a)
+{
+    auto word_ = word(ctx, a);
+    validate((((word_ >> 26) == 37) && (word(ctx, (a - 4)) == 2853372896)), a, word(ctx, a));
+    auto target = (a + (sext((word_ & 67108863), 26) * 4));
+    return (std::string("{ extern int rt_loading_hold(void); extern void f_") +
+        hex(target).substr(2) +
+        std::string("(Cpu *); if (!rt_loading_hold()) { c->x[30] = ") +
+        hex((a + 4)) +
+        std::string("ull; f_") +
+        hex(target).substr(2) +
+        std::string("(c); } }"));
+}
 static std::string _native_history_open(const PatchContext &ctx, uint64_t a)
 {
     auto word_ = word(ctx, a);
@@ -1331,6 +1344,16 @@ static std::string _as_trigger_wait(const PatchContext &ctx, uint64_t a)
         std::string(": ldr x0, [x20, #0x560] (event action: wait for an anim"
             "ation's mark) */"));
 }
+static std::string _as_mark(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2030043861), a, word(ctx, a));
+    return (std::string("ST16(c->x[22], (uint16_t)c->x[21]); if ((uint32_t)c->x["
+            "21] == 0x48) { extern void rt_as_mark(uint64_t); rt_as_"
+            "mark(c->x[20]); }  /* ") +
+        hex(a) +
+        std::string(": strh w21, [x22] (an animation passes a mark: its kind"
+            ") */"));
+}
 static std::string _climb_grip_still(const PatchContext &ctx, uint64_t a)
 {
     validate((word(ctx, a) == 3175726371), a, word(ctx, a));
@@ -1340,6 +1363,17 @@ static std::string _climb_grip_still(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": ldr s3, [x9, #0x9bc] (climbing: a sideways offset tak"
             "en as none) */"));
+}
+static std::string _water_check_gap(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 3175120128), a, word(ctx, a));
+    return (std::string("{ extern float rt_water_check_gap(uint64_t, float); uni"
+            "on { uint32_t u; float f; } m = { .u = LD32(c->x[8] + 0"
+            "x7c) }; m.f = rt_water_check_gap(c->x[19], m.f); c->v[0"
+            "] = m.u; }  /* ") +
+        hex(a) +
+        std::string(": ldr s0, [x8, #0x7c] (a chemical check: the water that"
+            " touches it) */"));
 }
 static std::string _snd_frame_floor(const PatchContext &ctx, uint64_t a)
 {
@@ -1866,6 +1900,25 @@ static std::string _texture_retry(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": mov w0, #1 */"));
 }
+static std::string _malice_draw(const PatchContext &ctx, uint64_t a)
+{
+    auto words = std::vector<std::optional<uint64_t>>{4181722389, std::nullopt, 962773672, 1384120425, 1781006655};
+    validate(([&]() { for (size_t i = 0; i < words.size(); ++i) { auto w = words[i]; if (!(((!w.has_value()) || (word(ctx, ((a - 8) + (4 * i))) == w)))) return false; } return true; }()), a, word(ctx, a));
+    validate(((word(ctx, (a - 4)) & 4278190111) == 3019898901), a, word(ctx, a));
+    auto call = lift_target(ctx, (a + 12));
+    validate((([&]() { std::vector<uint64_t> _v; for (uint64_t i = 0; i < 3; ++i) { _v.push_back(word(ctx, (call + (4 * i)))); } return _v; }()) == std::vector<uint64_t>{2853372896, 2853438433, 2853503970}), a, word(ctx, a));
+    auto done = lift_target(ctx, (a - 4));
+    auto take = lift_target(ctx, (call + 12));
+    return (std::string("{ extern uint32_t rt_malice_flags(Cpu *, uint64_t, uint"
+            "64_t, uint64_t, uint64_t); uint32_t w = rt_malice_flags"
+            "(c, c->x[19], c->x[20], c->x[21], ") +
+        hex(take) +
+        std::string("ull); if (w > 0xff) goto L_") +
+        hex(done).substr(2) +
+        std::string("; c->x[8] = w; }  /* ") +
+        hex(a) +
+        std::string(": ldrb w8, [x21, #0x8b0] */"));
+}
 static std::string _tree_ranges(const PatchContext &ctx, uint64_t a)
 {
     auto w = word(ctx, a);
@@ -2132,6 +2185,27 @@ static std::string _arrow_stack_full(const PatchContext &ctx, uint64_t a)
         hex(a) +
         std::string(": eor w23, w0, #1 (a full stack: arrows with Infinite a"
             "rrows) */"));
+}
+static std::string _pouch_room(const PatchContext &ctx, uint64_t a)
+{
+    validate((word(ctx, a) == 2853372896), a, word(ctx, a));
+    return (std::string("{ extern void rt_pouch_room(Cpu *); rt_pouch_room(c); c"
+            "->x[0] = c->x[19]; }  /* ") +
+        hex(a) +
+        std::string(": mov x0, x19 (whether the pouch has room) */"));
+}
+static std::string _pouch_load_item(const PatchContext &ctx, uint64_t a)
+{
+    auto word_ = word(ctx, a);
+    validate(((word_ >> 26) == 37), a, word(ctx, a));
+    auto target = (a + (sext((word_ & 67108863), 26) * 4));
+    return (std::string("{ extern void rt_pouch_loading(int); extern void f_") +
+        hex(target).substr(2) +
+        std::string("(Cpu *); rt_pouch_loading(1); c->x[30] = ") +
+        hex((a + 4)) +
+        std::string("ull; f_") +
+        hex(target).substr(2) +
+        std::string("(c); rt_pouch_loading(0); }"));
 }
 static std::string _bullet_time_ok(const PatchContext &ctx, uint64_t a)
 {
@@ -2986,8 +3060,12 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _demo_move_arrive(ctx, a);
     if (name == "as_trigger_wait")
         return _as_trigger_wait(ctx, a);
+    if (name == "as_mark")
+        return _as_mark(ctx, a);
     if (name == "climb_grip_still")
         return _climb_grip_still(ctx, a);
+    if (name == "water_check_gap")
+        return _water_check_gap(ctx, a);
     if (name == "rail_point_radius")
         return _rail_point_radius(ctx, a);
     if (name == "phys_tick")
@@ -3130,6 +3208,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _game_shrine_heap(ctx, a);
     if (name == "texture_retry")
         return _texture_retry(ctx, a);
+    if (name == "malice_draw")
+        return _malice_draw(ctx, a);
     if (name == "game_ui_heap")
         return _game_heap_pick(ctx, a, 1386231808, 0, 29360128, 56623104);
     if (name == "game_ui_heap_b")
@@ -3188,6 +3268,8 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _guard_just_read(ctx, a);
     if (name == "pouch_item_get")
         return _pouch_item_get(ctx, a);
+    if (name == "load_steps_call")
+        return _load_steps_call(ctx, a);
     if (name == "sprint_cost")
         return _sprint_cost(ctx, a);
     if (name == "sprint_press_cost")
@@ -3220,6 +3302,10 @@ static std::string apply(const PatchContext &ctx, const std::string &name, uint6
         return _horse_play_rate(ctx, a);
     if (name == "arrow_stack_full")
         return _arrow_stack_full(ctx, a);
+    if (name == "pouch_room")
+        return _pouch_room(ctx, a);
+    if (name == "pouch_load_item")
+        return _pouch_load_item(ctx, a);
     if (name == "bullet_time_ok")
         return _bullet_time_ok(ctx, a);
     if (name == "demo_skip_state")
@@ -3464,7 +3550,9 @@ static const char *const names[] = {
     "kf_angle",
     "demo_move_arrive",
     "as_trigger_wait",
+    "as_mark",
     "climb_grip_still",
+    "water_check_gap",
     "rail_point_radius",
     "phys_tick",
     "phys_tick_mt",
@@ -3536,6 +3624,7 @@ static const char *const names[] = {
     "game_shrine_buffer",
     "game_shrine_heap",
     "texture_retry",
+    "malice_draw",
     "game_ui_heap",
     "game_ui_heap_b",
     "game_havok_heap",
@@ -3565,6 +3654,7 @@ static const char *const names[] = {
     "guard_just_window",
     "guard_just_read",
     "pouch_item_get",
+    "load_steps_call",
     "sprint_cost",
     "sprint_press_cost",
     "bow_slow_cost",
@@ -3581,6 +3671,8 @@ static const char *const names[] = {
     "horse_stick_scale",
     "horse_play_rate",
     "arrow_stack_full",
+    "pouch_room",
+    "pouch_load_item",
     "bullet_time_ok",
     "demo_skip_state",
     "rain_slip",
