@@ -3088,7 +3088,7 @@ static void recreate_swapchain(void) {
 // SAVAGEWIND_VK_PRESENT_THREAD=0 (or a family with one queue): presents on the calling thread, as before. With one
 // queue, MihawkGen's first frame starts the thread on that queue (present_thread_shared: vk_queue_lock keeps it and
 // the submissions apart): on the calling thread each pair's presents made the render thread wait for the GPU to
-// finish the frame and then half a frame more (.41, ps5/evidence/m7/bench-fg1.klog: 27 ms per frame in the present,
+// finish the frame and then half a frame more (27 ms per frame in the present,
 // 22.6 game fps).
 // Only with SAVAGEWIND_VK_PRESENT_THREAD=1 now (create_device: one queue by default, #36, #293); otherwise presents on
 // the calling thread.
@@ -3137,9 +3137,9 @@ void vk_queue_unlock(void) { pthread_mutex_unlock(&g_vk_queue_lock); }
 // framepace_fg_period_ns), the pairs keep a grid of the game's period: a generated frame is presented on the grid (the
 // last one's time + the period) or when the GPU has drawn it if later, and the game's frame half a period after it
 // (8.34 ms at 59.94 fps: one refresh at 119.88 Hz). A late frame moves the grid later; the grid then comes back by 1 ms
-// a pair while the frames are early, and starts over from a frame over half a period off it. (bench3-fg1.klog:
-// spacing each pair from the previous present only ever moved it later, the present queue filled and the render
-// thread waited 6.86 ms a frame for room in it.)
+// a pair while the frames are early, and starts over from a frame over half a period off it. (Spacing each pair
+// from the previous present only ever moved it later, the present queue filled and the render thread waited
+// 6.86 ms a frame for room in it.)
 // DLSS's multi frame generation makes n frames between each two (n = 2, 3): the first at once, the others and the
 // game's evenly after it, pos / (n + 1) of the game's frame time (PRES_AFTER_GEN, pos 1..n).
 enum { PRES_PLAIN, PRES_GEN, PRES_AFTER_GEN };
@@ -3585,7 +3585,7 @@ void vk_present_idle(void) {
 // Before the next window image is drawn: no plain present waiting (one frame at a time, as before; with the shared
 // queue's thread one may: it waits there for the GPU), at most n + 1 of frame generation's (the previous group's
 // frames still waiting their turn, this group's first generated one); three with MihawkGen's paced grid, so a late
-// present does not hold the next game frame's drawing (bench3-fg1.klog: 6.86 ms a frame here with two)
+// present does not hold the next game frame's drawing (6.86 ms a frame here with two)
 extern volatile int g_fg_counts_game;  // (framepace.c: MihawkGen's limit counts the game's frames)
 static void present_wait_room(void) {
     uint64_t t0 = SDL_GetTicksNS();
@@ -5314,7 +5314,7 @@ static void present_locked(NvnTexture *t, uint64_t rid) {
     bool have, busy = false;
     if (ngen && g_fg_counts_game) {
         // MihawkGen: no window image free now (the display still holds them) -> this game frame without its generated
-        // one, rather than the render thread waiting for one (bench4-fg1.klog: 5.45 ms a frame); one present fewer
+        // one, rather than the render thread waiting for one (5.45 ms a frame); one present fewer
         // also lets the display's queue drain
         have = frame_begin(black, hdr_src, true, &busy);
         if (busy) {

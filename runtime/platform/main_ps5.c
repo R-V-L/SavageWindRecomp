@@ -125,7 +125,7 @@ static void fini_main(Cpu *c) {
     }
 }
 
-// ---- first start: every shader of the game precompiled (docs/PS5-PORT-PLAN.md D6, runtime/nvn/precompile.h), before
+// ---- first start: every shader of the game precompiled (runtime/nvn/precompile.h), before
 // the game runs, while the screen shows what it is doing (a heading, the percentage of the whole, the step in plain
 // words with a bar, and that it happens once) and the klog the step, how far it is and the time so far. Runs again
 // when the translator or the driver changed (cache/precompiled.txt); off with precompile_shaders = 0.

@@ -57,8 +57,8 @@ docs/RAMAS.md
 # PS5 title host test binary
 ps5/title/host_test
 
-# Console captures show the game: kept locally (~/savagewind-private-evidence), never committed
-ps5/evidence/**/*.png
+# Console captures and logs show the game or machine details: kept locally, never committed
+/ps5/evidence/
 .clangd
 # the player's own colour LUTs (runtime/color_grade.h): in the data root, which is the checkout in a source build
 /luts/

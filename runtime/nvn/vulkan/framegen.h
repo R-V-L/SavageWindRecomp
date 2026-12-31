@@ -1,4 +1,4 @@
-// Frame generation's backends behind exec.c vk_fg_generate and device.c's presents (docs/PS5-PORT-PLAN.md D7). Each
+// Frame generation's backends behind exec.c vk_fg_generate and device.c's presents. Each
 // build links one: desktop framegen.cpp (AMD FSR 3 frame interpolation: the FidelityFX SDK's frame interpolation and
 // optical flow, from the game image, its HUD-less image, depth and camera motion vectors), the PS5 mihawk.cpp
 // (PS5_MihawkGen's neural method, from the HUD-less images of the last two frames only; GPL-3.0-or-later, D10: never

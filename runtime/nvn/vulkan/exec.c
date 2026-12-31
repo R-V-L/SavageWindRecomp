@@ -1743,11 +1743,11 @@ const char *renderer_stats(void) {
     if (always < 0) always = getenv("SAVAGEWIND_LOG_CMD_COUNTS") != NULL;  // (debugging) every interval, not just the first 3
 #ifdef __PROSPERO__
     // (none on the PS5: even as one klog write, the ~1 KB line held frames 124/244/364 - the first three 2 s windows,
-    // the three dumps - for 27-30 ms each, ps5/evidence/m6/precompile-first3.klog)
+    // the three dumps - for 27-30 ms each)
     if ((void)dumps, always > 0) {
 #else
     if (dumps++ < 3 || always) {  // (one line, one write: a klog write costs the PS5's render thread ~1.4 ms, and a
-                                  //  write per count held three frames for 44-47 ms, ps5/evidence/m6/measure1.klog)
+                                  //  write per count held three frames for 44-47 ms)
 #endif
         char line[1024];
         size_t n = (size_t)snprintf(line, sizeof line, "[vk] command counts:");
@@ -13339,7 +13339,7 @@ static TexBackend *dlss_scene(VkCommandBuffer cb, TexBackend *color, uint32_t ow
 // last two frames (t = 0.5, the neural method): the HUD is alpha-blended over the moving world, so its pixels change
 // from frame to frame and the network's still-region gate warped them (ghosts of the hearts and the health bar, user
 // report 2026-10-28, when it got the final images). It runs at the 3D scene's internal size (1920 x 1080 at 4K with
-// FSR 1 Performance; the final image's other pixels are the scene's own upscale, bench3-fg1.klog: 2.75 ms at 4K): the
+// FSR 1 Performance; the final image's other pixels are the scene's own upscale, 2.75 ms at 4K): the
 // HUD-less images are scaled down to it (fg_down.frag), the generated frame up again as the scene is (FSR 1 EASU +
 // RCAS) or bilinearly (savagewind.ini fg_upscale = bilinear). fg_out.frag then takes this frame's final image wherever
 // it differs from its HUD-less version (the HUD) and the generated frame elsewhere (with FSR 1: RCAS of the EASU
@@ -13446,7 +13446,7 @@ static TexBackend *fg_mihawk(TexBackend *b) {
         // a submission of its own, so its fences (what the game waits for, a frame later) are signalled before frame
         // generation's passes, and those passes are one of their own (below), not behind the window image's acquire
         // that device.c's next submission waits for. Two submissions more a frame: on the PS5 each costs the render
-        // thread ~0.3 ms while the GPU is busy (rprof-fg1.klog: vkQueueSubmit2 2.07 ms a frame in 7 calls).
+        // thread ~0.3 ms while the GPU is busy (vkQueueSubmit2 2.07 ms a frame in 7 calls).
         if (g_settings.fg_split_submits) vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
         in = fg_image(FG_MH_IN + fg.in_cur, gw, gh, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         cb = vk_cmd();

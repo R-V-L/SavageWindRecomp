@@ -27,7 +27,7 @@
 // the platform heap (0x2000000000), above where the kernel places mappings given no address. Left to the kernel,
 // 256 MiB reservations filled RADV's 4 GiB shader address window [0x200000000, 0x300000000), where every descriptor
 // pool, push constant and shader buffer must go (PS5_Mesa radv_ps5_platform.h), and descriptor pools failed with
-// VK_ERROR_OUT_OF_DEVICE_MEMORY (ps5/evidence/m3/run2.klog: a guest stack at 0x210000000).
+// VK_ERROR_OUT_OF_DEVICE_MEMORY (a guest stack at 0x210000000).
 #define STACK_AREA 0x1000000000ull
 #define MAX_GUEST_CHUNKS (16 * 1024)
 

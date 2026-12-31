@@ -1,9 +1,9 @@
-// The renderer's window on the PS5: VideoOut's display plane (docs/PS5-PORT-PLAN.md D4). runtime/nvn/vulkan/device.c
+// The renderer's window on the PS5: VideoOut's display plane. runtime/nvn/vulkan/device.c
 // makes its window, Vulkan surface and swapchain through SDL calls; here they are the console's one display, a
 // VK_KHR_display plane surface. Its mode is chosen from what the display reports, never assumed: the largest extent,
 // at 119.88 Hz where that extent has it (RADV's VideoOut WSI offers 119.88 Hz only where the title's metadata
-// declares it and the TV takes it, ps5/FINDINGS.md S4). The swapchain, and with it the internal resolution
-// (runtime/nvn/output_scale.c), follow that extent; only a 4K TV (.41) has been measured. Presents are FIFO
+// declares it and the TV takes it). The swapchain, and with it the internal resolution
+// (runtime/nvn/output_scale.c), follow that extent; only a 4K TV has been measured. Presents are FIFO
 // (Video > VSync On): VideoOut flips at vblank, and with VRR the TV follows the presents between 48 and 120 Hz. Also
 // the output-mode half of runtime/window_size.c (one size: the display's), the timer and the event queue the kept code
 // polls (a quit request, and the input devices' events from runtime/ps5/input.c).

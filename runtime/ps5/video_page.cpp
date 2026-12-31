@@ -1,5 +1,4 @@
-// The PS5's Video page of Savage Wind's Options pages (runtime/ui/game_options.mm; docs/PS5-PORT-PLAN.md M4 "PS5 Video
-// page"). Resolution: Auto / 1080p / 4K replaces the desktop's window rows; 1080p and 4K are offered only where the
+// The PS5's Video page of Savage Wind's Options pages (runtime/ui/game_options.mm). Resolution: Auto / 1080p / 4K replaces the desktop's window rows; 1080p and 4K are offered only where the
 // display reports them (runtime/ps5/window.c winsize_list). A choice applies at the next start: the display plane's
 // surface is made once (window.c reads the setting then). Frame rate: 30 / 60 / Off, the desktop's frame_rate setting.
 // Frame generation: On / Off (M7: PS5_MihawkGen, runtime/nvn/vulkan/mihawk.cpp; the desktop's frame_generation

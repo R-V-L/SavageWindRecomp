@@ -3092,7 +3092,7 @@ static RomfsImage *open_package_image(unsigned index, char *why, size_t why_size
 }
 
 // The add-on content indexes the packages hold (bit i-1: index i), looked up once per process: the game probes every
-// index at boot, and opening the packages for each took seconds (ps5/evidence/m6/precompile-first3.klog)
+// index at boot, and opening the packages for each took seconds
 int savagewind_package_addons(const char *keys_path, const char *const *paths, size_t count);
 static int package_addons(void) {
     static int mask = -2;

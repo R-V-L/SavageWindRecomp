@@ -1,4 +1,4 @@
-// runtime/hle/framepace.c on the host: the game frame's period with frame generation (docs/PS5-PORT-PLAN.md M7).
+// runtime/hle/framepace.c on the host: the game frame's period with frame generation.
 // Desktop's FSR 3 counts presented frames (the game draws at half the limit); the PS5's MihawkGen counts the game's
 // frames, each presented twice: a 60 fps limit at 119.88 Hz keeps the game at 0.5 % under half the refresh rate
 // (59.64 fps, presents 8.38 ms apart, so FIFO can drain), whatever the VSync setting's margin.

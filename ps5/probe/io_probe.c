@@ -1,5 +1,5 @@
 /*
- * Savage Wind PS5 - storage probe for /data/savagewind (docs/PS5-PORT-PLAN.md "Data outside the title folder").
+ * Savage Wind PS5 - storage probe for /data/savagewind.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The runtime reads romfs.bin with pread on one descriptor (runtime/romfs_image.c), from several threads, in sizes

@@ -752,11 +752,11 @@ static double on_refresh(double fps) {
 // presented first, and the game's half a frame later (vulkan/device.c present_wait_turn). What the frame-rate limit
 // counts is the backend's:
 //   - desktop FSR 3 / DLSS: the presented frames, so the game draws at a fraction of it;
-//   - the PS5's MihawkGen: the game's frames, each presented twice (docs/PS5-PORT-PLAN.md M7: 60 gives ~120 presents,
+//   - the PS5's MihawkGen: the game's frames, each presented twice (60 gives ~120 presents,
 //     one every ~8.4 ms at 119.88 Hz under VRR), at most 0.5 % under half the refresh rate: 59.64 fps and 119.28
 //     presents a second at 119.88 Hz (59.94 with frame generation off; the menus' frames, not generated, keep that).
 //     Presents at exactly the refresh rate give FIFO no way to drain what queues up (each late frame leaves one more
-//     present waiting, until no window image is free: bench4-fg1.klog, the render thread waited 5.45 ms a frame to
+//     present waiting, until no window image is free: the render thread waited 5.45 ms a frame to
 //     acquire one); a little under it, VRR shows each present as it comes and the queue empties. The VSync cap below
 //     (VRR's margin for frames at the refresh rate, 3.3 % at 120 Hz) is not applied: it would hold the game at 57.9 fps.
 volatile int g_fg_active;       // desktop: how many frames were generated for the last one drawn, 0..3; PS5: last frame generated

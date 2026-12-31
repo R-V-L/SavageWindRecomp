@@ -1,5 +1,5 @@
 // Frame time: per-frame CPU time of the game's threads and the render thread, the GPU's time per frame, and what each
-// long frame went to (docs/PS5-PORT-PLAN.md M6). Implementation: runtime/frametime.c.
+// long frame went to. Implementation: runtime/frametime.c.
 //
 // Sources: the threads' own CPU times (plat_thread_cpu_ns: the render thread at each frame, a guest thread at each of
 // its waits), the guest threads' waits (KTimes, runtime/kernel.c), the GPU's

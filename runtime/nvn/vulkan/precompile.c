@@ -203,7 +203,7 @@ static uint64_t pair_shader(const Work *w, const Pair *pr) {
 }
 
 // The budget. The PS5: the direct memory free now, less 1 GB left to the rest of the title - not a quarter of the
-// pool (3 GB of 12): on .41 (precompile-first2.klog) the workers then spent 31-40 s of every 5 s window waiting for
+// pool (3 GB of 12): on the console the workers then spent 31-40 s of every 5 s window waiting for
 // it at a title heap of only ~1.1 GB, and on the host 13 of the largest compiles at once took ~0.55 GB in all (RADV's
 // null NAVI21 device), far under their estimates.
 #ifdef __PROSPERO__

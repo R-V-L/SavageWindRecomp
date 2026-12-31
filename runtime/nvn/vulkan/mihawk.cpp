@@ -1,5 +1,5 @@
-// PS5_MihawkGen's neural frame generation behind Savage Wind's frame-generation seam (framegen.h; docs/PS5-PORT-PLAN.md
-// D7): the PS5 build's backend. exec.c fg_mihawk owns every image and barrier (the HUD-less images of the last two
+// PS5_MihawkGen's neural frame generation behind Savage Wind's frame-generation seam (framegen.h): the PS5 build's
+// backend. exec.c fg_mihawk owns every image and barrier (the HUD-less images of the last two
 // game frames, the output) and asks here for the frame halfway between them; MihawkGen's interface (framegen/include/
 // framegen.h) records its compute passes into that command buffer. Only its API, contract and GPU-timestamp method
 // (fg_context_set_profile) are used, not its WoW/vkd3d bridge. The weights are network.fgw in the title folder; missing

@@ -4,7 +4,7 @@
 // desktop's: the DualSense is an SDL PS5 gamepad, its buttons and axes numbered and scaled as SDL's own DualSense driver
 // reports them; a keyboard's keys are SDL scancodes (both are USB HID usages); a mouse is SDL's relative mouse.
 //
-// Lifecycle (docs/PS5-PORT-PLAN.md D8, ../ps5-native-gamepad-input-research CONTROLLER-DATA.md): the user service gives
+// Lifecycle: the user service gives
 // the signed-in user, whose standard pad this file opens and alone reads (the window loop's thread, through
 // SDL_PollEvent: ps5_input_poll). Each poll drains scePadRead oldest-first; the newest usable record is published as
 // the current state, and its changes go out as SDL events; every record's accelerometer and gyroscope go out as SDL

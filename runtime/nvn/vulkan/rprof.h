@@ -1,4 +1,4 @@
-// Render-thread profile (docs/PS5-PORT-PLAN.md "After M7 - Render-thread CPU"): where the thread that translates the
+// Render-thread profile: where the thread that translates the
 // game's command lists (runtime/nvn/objects.c queue_thread) spends each frame, by command kind, by step of a draw and,
 // on the PS5, by Vulkan command (the driver's own time: ps5/tools/gen-vk-globals.py). On with `render_profile = 1` in
 // savagewind.ini (or SAVAGEWIND_RENDER_PROFILE=1); one "[rprof]" line every 10 s, and with the built-in benchmark two

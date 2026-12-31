@@ -1,5 +1,5 @@
 /*
- * Savage Wind PS5 - M0 feasibility probe (docs/PS5-PORT-PLAN.md, spikes S1, S2, S3 and S6).
+ * Savage Wind PS5 - M0 feasibility probe (spikes S1, S2, S3 and S6).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * One run answers, with numbers, what the runtime's platform layer needs from the console:
@@ -71,7 +71,7 @@ static uint64_t now_ns(void) {
 /* ---- S1: the fixed guest window ------------------------------------------------------------------------------ */
 
 /* Where the window could go instead: which fixed bases accept a 16 MiB mapping, and the largest region the kernel
- * places itself (a relocated guest base, docs/PS5-PORT-PLAN.md S1). */
+ * places itself (a relocated guest base). */
 static void s1_survey(void) {
     for (uint64_t at = 0x0100000000ull; at <= 0x7f00000000ull; at += 0x0800000000ull) {
         void *p = mmap((void *)at, 16 * MIB, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);

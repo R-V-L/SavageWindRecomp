@@ -3,7 +3,7 @@
 //
 // The payload SDK's title heap (PS5_PayloadSDK platform/src/heap.c) is eight dlmalloc mspaces, each behind its own
 // lock, handed out round robin by thread: sixteen compiling threads share them two by two. On .41 the shader
-// precompilation's translations ran 2.1x faster on 16 workers than on one (ps5/evidence/m6/precompile-first3.klog;
+// precompilation's translations ran 2.1x faster on 16 workers than on one;
 // 6.6x on 7 host threads), with every worker on its own core. Here a thread that asks gets an mspace of its own from
 // the same reserved range (create_mspace maps through ps5p_heap_map), so its allocations take no lock another thread
 // holds; frees and reallocs go to the block's own arena wherever they come from (the SDK's dlmalloc keeps FOOTERS).

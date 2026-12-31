@@ -30,7 +30,7 @@ title_id = value["titleId"]
 if not re.fullmatch(r"PPSA\d{5}", title_id) or title_id not in value["contentId"]:
     raise SystemExit("param.json: titleId/contentId invalid")
 a3 = value["attribute3"]
-# Retail VRR + high frame rate (0x40040); 0x80000 turns the system's VRR off (docs/PS5-PORT-PLAN.md D4)
+# Retail VRR + high frame rate (0x40040); 0x80000 turns the system's VRR off
 if a3 & 0x40040 != 0x40040 or a3 & 0x80000:
     raise SystemExit(f"param.json: attribute3 {a3:#x} must set 0x40040 and clear 0x80000")
 print(title_id)
