@@ -21,7 +21,8 @@ uint64_t plat_now_ns(void) { return 0; }
 uint64_t kernel_heap_size(void) { return 0; }
 int input_pad_family(void) { return 0; }
 int input_last_device(void) { return DEVICE_KEYBOARD; }
-uint64_t renderer_present_count(void) { return 0; }
+static uint64_t presents;
+uint64_t renderer_present_count(void) { return presents; }
 
 static uint32_t pause_state;  // (g_site.pause_state points here: playing)
 static uint64_t event_mgr;  // no active event
@@ -62,6 +63,15 @@ int main(void) {
     set(120, VSYNC_OFF, 144.0f, 1, 0);
     expect_ms("FSR 3, 120 with VSync off", framepace_period_ns(), 1000 / 60.0);
     expect_ms("FSR 3: the present thread's own spacing", framepace_fg_period_ns(), 0);
+    // Before the first present there is no paced present yet: the game keeps its own vsync wait (its start-up work
+    // runs on a thread of the same priority and core, which a busy frame loop starved). After it, the present paces.
+    presents = 0;
+    bool wait_before = rt_frame_wait() == 0;
+    presents = 1;
+    bool wait_after = rt_frame_wait() != 0;
+    printf("%s start-up keeps the game's vsync wait, later presents pace\n",
+           wait_before && wait_after ? "ok  " : "FAIL");
+    failed += !(wait_before && wait_after);
     if (failed) printf("%d failed\n", failed);
     else printf("all passed\n");
     return failed != 0;

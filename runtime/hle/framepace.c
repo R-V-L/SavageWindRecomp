@@ -67,6 +67,7 @@
 
 extern volatile int g_movie_playing;  // runtime/hle/movie.c: video decoders running
 extern volatile int g_movie_fps;      // runtime/hle/movie.c: the playing movie's frame rate
+uint64_t renderer_present_count(void);  // runtime/nvn/vulkan/device.c: presents so far
 
 #define VF(T, base, off) (*(T *)(uintptr_t)((base) + (off)))
 // 1.9.0 Pane constructor/destructor only. The guest's name and transform offsets come from that constructor.
@@ -800,8 +801,14 @@ uint64_t framepace_fg_period_ns(void) {
     return g_fg_active && g_fg_counts_game && framepace_on() ? framepace_period_ns() : 0;
 }
 
-// The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
-int rt_frame_wait(void) { return framepace_on(); }
+// The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait). Before the
+// first present there is no paced present yet, so the start-up frames wait for the display's vsync as on the console:
+// the game's start-up work runs on a thread of the same priority and core, and skipping that wait kept it from ever
+// getting a turn.
+int rt_frame_wait(void) {
+    if (!framepace_on()) return 0;
+    return renderer_present_count() != 0;
+}
 
 // ------------------------------------------------------------------ presents
 // The controllers (sead::ControllerBase::updateDerivativeParams_, 1.8.2 0x7000d9d8a0) count how long each button has
