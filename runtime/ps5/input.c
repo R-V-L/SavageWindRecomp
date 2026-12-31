@@ -50,6 +50,7 @@ int32_t sceUserServiceInitialize(const void *params);
 int32_t sceUserServiceGetInitialUser(int32_t *user_id);
 int32_t sceUserServiceGetEvent(UserServiceEvent *event);
 int32_t scePadInit(void);
+int32_t scePadSetProcessPrivilege(int32_t privilege);
 int32_t scePadOpen(int32_t user_id, int32_t port_type, int32_t index, const void *params);
 int32_t scePadClose(int32_t handle);
 int32_t scePadRead(int32_t handle, void *records, int32_t capacity);
@@ -78,11 +79,18 @@ enum { PAD_VIBRATION_MODE_RUMBLE = 2 };
 // scePadSetTriggerEffect's 120-byte parameter: the mode is a 32-bit enum and the command data 48 bytes.
 enum {
     PAD_TRIGGER_EFFECT_OFF = 0,
+    PAD_TRIGGER_EFFECT_FEEDBACK = 1,
     PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK = 4,
+    PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK = 5,
 };
+typedef struct { uint8_t position, strength; uint8_t padding[46]; } PadTriggerEffectFeedbackParam;
 typedef struct { uint8_t strength[10]; uint8_t padding[38]; } PadTriggerEffectMultiplePositionFeedbackParam;
+typedef struct { uint8_t start_position, end_position, start_strength, end_strength; uint8_t padding[44]; }
+    PadTriggerEffectSlopeFeedbackParam;
 typedef union {
+    PadTriggerEffectFeedbackParam feedback;
     PadTriggerEffectMultiplePositionFeedbackParam multiple_position_feedback;
+    PadTriggerEffectSlopeFeedbackParam slope_feedback;
     uint8_t reserved[48];
 } PadTriggerEffectCommandData;
 typedef struct {
@@ -98,6 +106,10 @@ typedef struct {
 _Static_assert(sizeof(PadTriggerEffectCommand) == 56, "scePadSetTriggerEffect command");
 _Static_assert(sizeof(PadTriggerEffectParam) == 120, "scePadSetTriggerEffect parameter");
 int32_t scePadSetTriggerEffect(int32_t handle, const PadTriggerEffectParam *param);
+typedef struct { uint8_t r, g, b, reserved; } PadColor;
+_Static_assert(sizeof(PadColor) == 4, "scePadSetLightBar color");
+int32_t scePadSetLightBar(int32_t handle, const PadColor *color);
+int32_t scePadResetLightBar(int32_t handle);
 
 
 // scePadRead's 120-byte record
@@ -354,27 +366,59 @@ static void trigger_effect_reset(int32_t handle) {
     if (r < 0) LOG("[input] DualSense trigger reset failed: %#x\n", (unsigned)r);
 }
 
-// Build one scePadSetTriggerEffect parameter from the DualSense report's trigger blocks (left at 21, right at 10).
-// Mode 0x21 is the 10-zone continuous feedback profile; every other mode (0x05 is off) is translated to Off.
-static void trigger_effect_from_report(const uint8_t *r, PadTriggerEffectParam *param) {
-    memset(param, 0, sizeof *param);
-    param->trigger_mask = 3;
-    static const int offset[2] = {21, 10};  // command[0] is L2, command[1] is R2
+// Decode the DualSense report's trigger blocks (left at 21, right at 10) into the 10 control-point strengths.
+// Mode 0x21 is the 10-zone continuous feedback profile; every other mode (0x05 is off) is zero.
+static void trigger_effect_decode(const uint8_t *r, uint8_t strength[2][10]) {
+    memset(strength, 0, 2 * 10);
+    static const int offset[2] = {21, 10};  // index 0 is L2, index 1 is R2
     for (int i = 0; i < 2; i++) {
-        PadTriggerEffectCommand *cmd = &param->command[i];
-        cmd->mode = PAD_TRIGGER_EFFECT_OFF;
         const uint8_t *t = r + offset[i];
         if (t[0] != 0x21) continue;
         unsigned zones = (unsigned)t[1] | (unsigned)t[2] << 8;
         uint32_t bits = (uint32_t)t[3] | (uint32_t)t[4] << 8 | (uint32_t)t[5] << 16 | (uint32_t)t[6] << 24;
-        bool any = false;
-        uint8_t *strength = cmd->command_data.multiple_position_feedback.strength;
         for (int z = 0; z < 10; z++) {
             if (!(zones & (1u << z))) continue;
-            strength[z] = (uint8_t)(((bits >> (3 * z)) & 7u) + 1u);
-            any = true;
+            strength[i][z] = (uint8_t)(((bits >> (3 * z)) & 7u) + 1u);
         }
-        if (any) cmd->mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
+    }
+}
+
+static bool trigger_strength_any(const uint8_t strength[10]) {
+    for (int z = 0; z < 10; z++) if (strength[z]) return true;
+    return false;
+}
+
+// Build the console parameter for one of the feedback modes; PS5 firmware does not accept every documented mode.
+static void trigger_effect_build(const uint8_t strength[2][10], int mode, PadTriggerEffectParam *param) {
+    memset(param, 0, sizeof *param);
+    param->trigger_mask = 3;
+    for (int i = 0; i < 2; i++) {
+        PadTriggerEffectCommand *cmd = &param->command[i];
+        cmd->mode = PAD_TRIGGER_EFFECT_OFF;
+        const uint8_t *s = strength[i];
+        if (mode == PAD_TRIGGER_EFFECT_OFF || !trigger_strength_any(s)) continue;
+        int first = -1, last = -1, peak = 0;
+        for (int z = 0; z < 10; z++) {
+            if (!s[z]) continue;
+            if (first < 0) first = z;
+            last = z;
+            if (s[z] > peak) peak = s[z];
+        }
+        if (mode == PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK) {
+            cmd->mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
+            memcpy(cmd->command_data.multiple_position_feedback.strength, s, 10);
+        } else if (mode == PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK && last > first) {
+            cmd->mode = PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK;
+            PadTriggerEffectSlopeFeedbackParam *sl = &cmd->command_data.slope_feedback;
+            sl->start_position = (uint8_t)first;
+            sl->end_position = (uint8_t)last;
+            sl->start_strength = s[first] ? s[first] : (uint8_t)(peak ? peak : 1);
+            sl->end_strength = s[last] ? s[last] : (uint8_t)(peak ? peak : 1);
+        } else {
+            cmd->mode = PAD_TRIGGER_EFFECT_FEEDBACK;
+            cmd->command_data.feedback.position = (uint8_t)first;
+            cmd->command_data.feedback.strength = (uint8_t)(peak ? peak : 1);
+        }
     }
 }
 
@@ -461,7 +505,10 @@ void ps5_haptics_stop(void) {
 }
 
 static void pad_remove(const char *why) {
-    if (g_pad.handle >= 0) trigger_effect_reset(g_pad.handle);
+    if (g_pad.handle >= 0) {
+        trigger_effect_reset(g_pad.handle);
+        (void)scePadResetLightBar(g_pad.handle);
+    }
     ps5_haptics_stop();
     if (!g_pad.present) return;
     if (g_pad.rumble[0] || g_pad.rumble[1]) rumble_send(0, 0, " (removed)");
@@ -910,6 +957,8 @@ static void pad_open(void) {
     }
     g_pad.handle = h;
     g_pad.read_errors = 0;
+    int32_t rv = scePadSetProcessPrivilege(1);
+    if (rv < 0) LOG("[input] scePadSetProcessPrivilege(after open) failed: %#x\n", (unsigned)rv);
     int32_t rm = scePadSetVibrationMode(h, PAD_VIBRATION_MODE_RUMBLE);
     if (rm < 0) LOG("[input] scePadSetVibrationMode(handle %d, mode 2) failed: %#x\n", h, (unsigned)rm);
     LOG("[input] user %d: standard pad opened (handle %d)\n", g_pad.user, h);
@@ -956,7 +1005,9 @@ static void start(void) {
     int32_t user = -1;
     int32_t ru = sceUserServiceGetInitialUser(&user);
     int32_t rp = scePadInit();
-    LOG("[input] user service %#x, initial user %d (%#x), scePadInit %#x\n", (unsigned)r, user, (unsigned)ru, (unsigned)rp);
+    int32_t rv = rp >= 0 ? scePadSetProcessPrivilege(1) : rp;
+    LOG("[input] user service %#x, initial user %d (%#x), scePadInit %#x, scePadSetProcessPrivilege %#x\n",
+        (unsigned)r, user, (unsigned)ru, (unsigned)rp, (unsigned)rv);
     if (ru >= 0 && user >= 0) g_pad.user = user;
     hid_start();
 }
@@ -1073,15 +1124,37 @@ bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, uint16_t low, uint16_t high, uint32
     return rumble_send(large, small, "");
 }
 
+static int trigger_effect_mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
 bool SDL_SendGamepadEffect(SDL_Gamepad *gamepad, const void *data, int size) {
     if (!ours(gamepad)) { ps5_sdl_error("the DualSense is not connected"); return false; }
     if (!data || size < 28) { ps5_sdl_error("unsupported DualSense effect report"); return false; }
     const uint8_t *r = data;
     if (!(r[0] & 0x0c)) return true;  // (no adaptive-trigger fields in this report)
-    PadTriggerEffectParam param;
-    trigger_effect_from_report(r, &param);
-    bool active = param.command[0].mode != PAD_TRIGGER_EFFECT_OFF || param.command[1].mode != PAD_TRIGGER_EFFECT_OFF;
-    int32_t res = scePadSetTriggerEffect(g_pad.handle, &param);
+    uint8_t strength[2][10];
+    trigger_effect_decode(r, strength);
+    bool active = trigger_strength_any(strength[0]) || trigger_strength_any(strength[1]);
+    int32_t res = -1;
+    if (!active) {
+        PadTriggerEffectParam param;
+        trigger_effect_build(strength, PAD_TRIGGER_EFFECT_OFF, &param);
+        res = scePadSetTriggerEffect(g_pad.handle, &param);
+    } else {
+        static const int modes[] = {PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK, PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK,
+                                    PAD_TRIGGER_EFFECT_FEEDBACK};
+        size_t start = 0;
+        for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++)
+            if (modes[i] == trigger_effect_mode) start = i;
+        for (size_t k = 0; k < sizeof modes / sizeof modes[0]; k++) {
+            int mode = modes[(start + k) % (sizeof modes / sizeof modes[0])];
+            PadTriggerEffectParam param;
+            trigger_effect_build(strength, mode, &param);
+            res = scePadSetTriggerEffect(g_pad.handle, &param);
+            if (res >= 0) {
+                trigger_effect_mode = mode;
+                break;
+            }
+        }
+    }
     if (res < 0) {
         atomic_store_explicit(&g_trigger_active, true, memory_order_release);
         static char err[96];
@@ -1093,9 +1166,21 @@ bool SDL_SendGamepadEffect(SDL_Gamepad *gamepad, const void *data, int size) {
     return true;
 }
 bool SDL_SetGamepadLED(SDL_Gamepad *gamepad, Uint8 red, Uint8 green, Uint8 blue) {
-    (void)red; (void)green; (void)blue;
     if (!ours(gamepad)) { ps5_sdl_error("the DualSense is not connected"); return false; }
-    return true;  // (the PS5's system lightbar follows the player's profile)
+    PadColor color = {red, green, blue, 0};
+    int32_t res = scePadSetLightBar(g_pad.handle, &color);
+    if (res < 0) {
+        static char err[96];
+        snprintf(err, sizeof err, "scePadSetLightBar failed: %#x", (unsigned)res);
+        ps5_sdl_error(err);
+        static bool told;
+        if (!told) {
+            told = true;
+            LOG("[input] DualSense lightbar unavailable: %s\n", err);
+        }
+        return false;
+    }
+    return true;
 }
 
 // ---- keyboard names (bindings.c: savagewind.ini's bind_key_* lines and the Controls labels). SDL 3.4's names and

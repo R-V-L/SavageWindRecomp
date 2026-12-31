@@ -35,6 +35,8 @@ int32_t sceUserServiceGetEvent(UserServiceEvent *ev) {
     return 0;
 }
 int32_t scePadInit(void) { return 0; }
+static int privilege_calls, privilege_last;
+int32_t scePadSetProcessPrivilege(int32_t privilege) { privilege_calls++; privilege_last = privilege; return 0; }
 int32_t scePadOpen(int32_t user, int32_t type, int32_t index, const void *params) {
     (void)params;
     assert(type == 0 && index == 0);
@@ -56,12 +58,30 @@ int32_t scePadSetVibrationMode(int32_t h, int32_t mode) {
 }
 static int trigger_calls;
 static int32_t trigger_result;
+static uint32_t trigger_reject_mask;
 static PadTriggerEffectParam trigger_param;
 int32_t scePadSetTriggerEffect(int32_t h, const PadTriggerEffectParam *param) {
     assert(h == open_result);
     trigger_calls++;
     if (trigger_result) return trigger_result;
+    if (trigger_reject_mask >> param->command[0].mode & 1u) return (int32_t)0x80920001;
+    if (trigger_reject_mask >> param->command[1].mode & 1u) return (int32_t)0x80920001;
     trigger_param = *param;
+    return 0;
+}
+static int lightbar_calls, lightbar_reset_calls;
+static int32_t lightbar_result;
+static PadColor lightbar_color;
+int32_t scePadSetLightBar(int32_t h, const PadColor *color) {
+    assert(h == open_result);
+    lightbar_calls++;
+    if (lightbar_result) return lightbar_result;
+    lightbar_color = *color;
+    return 0;
+}
+int32_t scePadResetLightBar(int32_t h) {
+    assert(h == open_result);
+    lightbar_reset_calls++;
     return 0;
 }
 static float haptic_low[2] = {0.1f, 0.05f}, haptic_high[2] = {0, 0};
@@ -206,6 +226,7 @@ int main(void) {
     // Startup: the initial user's pad opens in compatible vibration mode; no controller record yet -> no gamepad
     poll_with(NULL, 0);
     assert(opens == 1 && g_pad.handle == open_result && nevents == 0);
+    assert(privilege_calls == 2 && privilege_last == 1);
     assert(mode_calls == 1 && mode_last == PAD_VIBRATION_MODE_RUMBLE);
     // ... and the keyboard and mouse sysmodules load, their libraries start, and indexes 0 and 1 of each open
     // (keyboard index 1 is refused here: tried again each second)
@@ -316,6 +337,14 @@ int main(void) {
     vib_result = 0;
     assert(SDL_RumbleGamepad(gp, 0x4000, 0, 0) && vib.large_motor == 0x40 && vib_calls == 4);
 
+    // The lightbar colour reaches scePadSetLightBar as RGBA, with errors reported through SDL.
+    assert(SDL_SetGamepadLED(gp, 0x12, 0x34, 0x56) && lightbar_calls == 1);
+    assert(lightbar_color.r == 0x12 && lightbar_color.g == 0x34 && lightbar_color.b == 0x56 && lightbar_color.reserved == 0);
+    lightbar_result = -7;
+    assert(!SDL_SetGamepadLED(gp, 1, 2, 3) && lightbar_calls == 2 &&
+           strstr(last_error, "scePadSetLightBar failed"));
+    lightbar_result = 0;
+
     // Adaptive triggers: the DualSense report's left (21) / right (10) continuous-feedback zones become the console's
     // multi-position feedback effect; a report without trigger flags leaves them alone.
     uint8_t report[47] = {0};
@@ -338,6 +367,27 @@ int main(void) {
     assert(!memcmp(ls, want_r, 10));
     report[0] = 0x20 | 0x80;  // speaker-only report: no trigger fields
     assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_trigger + 2);
+
+    // A rejected multi-position profile falls back to slope feedback, then to point feedback.
+    report[0] = 0x0c;
+    report[10] = 0x05;
+    report[21] = 0x21, report[22] = 0xc0, report[23] = 0x03, memcpy(report + 24, &zones, 4);
+    trigger_effect_mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
+    trigger_reject_mask = 1u << PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
+    int before_fallback = trigger_calls;
+    assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_fallback + 2);
+    assert(trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK);
+    const PadTriggerEffectSlopeFeedbackParam *sl = &trigger_param.command[0].command_data.slope_feedback;
+    assert(sl->start_position == 6 && sl->end_position == 9 && sl->start_strength == 3 && sl->end_strength == 8);
+    trigger_effect_mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
+    trigger_reject_mask = (1u << PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK) | (1u << PAD_TRIGGER_EFFECT_SLOPE_FEEDBACK);
+    before_fallback = trigger_calls;
+    assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_fallback + 3);
+    assert(trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_FEEDBACK);
+    const PadTriggerEffectFeedbackParam *fb = &trigger_param.command[0].command_data.feedback;
+    assert(fb->position == 6 && fb->strength == 8);
+    trigger_reject_mask = 0;
+    trigger_effect_mode = PAD_TRIGGER_EFFECT_MULTIPLE_POSITION_FEEDBACK;
 
     // DualSense haptics: compatible-mode large/small motors take the game's left/right device amplitudes with the
     // 2x square-root lift (0.1 -> 161 and 0.05 -> 114 of 255), scaled by strength, with a 50 ms lease and stop on release.
@@ -371,8 +421,9 @@ int main(void) {
     r = rec(PAD_CIRCLE | PAD_INTERCEPTED);
     poll_with(&r, 1);
     assert(count(SDL_EVENT_GAMEPAD_REMOVED) == 1 && find(SDL_EVENT_GAMEPAD_REMOVED, 0)->gdevice.which == id);
-    assert(trigger_calls == before_trigger + 3 && trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_OFF &&
+    assert(trigger_calls == before_trigger + 8 && trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_OFF &&
            trigger_param.command[1].mode == PAD_TRIGGER_EFFECT_OFF);
+    assert(lightbar_reset_calls == 1);
     assert(SDL_GetGamepadID(gp) == id && vib.large_motor == 0);
     assert(!SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_EAST) && SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX) == 0);
     assert(!SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_RumbleGamepad(gp, 0, 0, 100) && !SDL_RumbleGamepad(gp, 1 << 15, 0, 100));
