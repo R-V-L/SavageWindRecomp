@@ -5,6 +5,7 @@
 // the left and right actuator. Both features share this single 48 kHz four-channel stream: when only haptics is enabled
 // channels 1-2 stay silent; when only the speaker is enabled channels 3-4 stay silent and dualsense_haptics() returns
 // false so SDL's legacy rumble keeps working. Over Bluetooth there is no such sound card: SDL's rumble as before.
+// On PS5 the interface is the console's compatible two-motor vibration (runtime/ps5/input.c).
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -16,7 +17,8 @@
 #include "../vibration.h"
 
 #ifdef __PROSPERO__
-// On PS5 the DualSense is reached through the console's own vibration audio port (runtime/ps5/input.c).
+// On PS5 the DualSense uses compatible two-motor vibration driven from the game's left/right amplitudes
+// (runtime/ps5/input.c).
 bool dualsense_haptics(SDL_Gamepad *pad) {
     bool want_hd = pad && g_settings.dualsense_haptics && g_settings.rumble;
     return ps5_haptics(pad, want_hd, (float)g_settings.rumble_strength / 100.0f);

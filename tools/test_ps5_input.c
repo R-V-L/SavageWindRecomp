@@ -64,74 +64,12 @@ int32_t scePadSetTriggerEffect(int32_t h, const PadTriggerEffectParam *param) {
     trigger_param = *param;
     return 0;
 }
-static float haptic_amp = 1.0f;
+static float haptic_low[2] = {0.1f, 0.05f}, haptic_high[2] = {0, 0};
 VibrationValue vibration_get(uint32_t handle) {
-    (void)handle;
-    VibrationValue v = {.low_amplitude = haptic_amp, .low_frequency = 160, .high_amplitude = haptic_amp, .high_frequency = 320};
+    int side = handle == 0x10003 ? 1 : 0;
+    VibrationValue v = {.low_amplitude = haptic_low[side], .low_frequency = 160,
+                        .high_amplitude = haptic_high[side], .high_frequency = 320};
     return v;
-}
-// The haptics worker's vibration audio port: blocks in output until the test releases it, so stopping is deterministic.
-static pthread_mutex_t ao_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t ao_cond = PTHREAD_COND_INITIALIZER;
-static int32_t ao_open_result = 8, ao_open_calls, ao_close_calls, ao_output_calls, ao_drain_calls;
-static bool ao_refuse_s16, ao_hold, ao_entered;
-static uint32_t ao_last_format;
-static int32_t ao_peak;
-int32_t sceAudioOutInit(void) { return (int32_t)AUDIOOUT_ALREADY_INITIALIZED; }
-int32_t sceAudioOutOpen(int32_t user, int32_t type, int32_t index, uint32_t frames, uint32_t rate, uint32_t format) {
-    assert(user == initial_user && type == AUDIOOUT_PORT_VIBRATION && index == 0 && frames == HAPTIC_GRAIN &&
-           rate == HAPTIC_RATE);
-    ao_open_calls++;
-    ao_last_format = format;
-    if (ao_open_result < 0 || (ao_refuse_s16 && format == HAPTIC_FORMAT_S16_STEREO)) return -1;
-    return ao_open_result;
-}
-int32_t sceAudioOutOutput(int32_t port, const void *pcm) {
-    assert(port == ao_open_result);
-    if (!pcm) {
-        pthread_mutex_lock(&ao_lock);
-        ao_drain_calls++;
-        pthread_mutex_unlock(&ao_lock);
-        return 0;
-    }
-    pthread_mutex_lock(&ao_lock);
-    ao_output_calls++;
-    const int16_t *s = pcm;
-    for (int i = 0; i < HAPTIC_GRAIN * 2; i++) {
-        int32_t a = s[i] < 0 ? -(int32_t)s[i] : s[i];
-        if (a > ao_peak) ao_peak = a;
-    }
-    ao_entered = true;
-    pthread_cond_broadcast(&ao_cond);
-    while (ao_hold) pthread_cond_wait(&ao_cond, &ao_lock);
-    pthread_mutex_unlock(&ao_lock);
-    return 0;
-}
-int32_t sceAudioOutClose(int32_t port) {
-    assert(port == ao_open_result);
-    pthread_mutex_lock(&ao_lock);
-    ao_close_calls++;
-    pthread_mutex_unlock(&ao_lock);
-    return 0;
-}
-static void ao_start(void) {
-    pthread_mutex_lock(&ao_lock);
-    ao_entered = false;
-    ao_hold = true;
-    ao_output_calls = 0;
-    ao_peak = 0;
-    pthread_mutex_unlock(&ao_lock);
-}
-static void ao_wait_output(void) {
-    pthread_mutex_lock(&ao_lock);
-    while (!ao_entered) pthread_cond_wait(&ao_cond, &ao_lock);
-    pthread_mutex_unlock(&ao_lock);
-}
-static void ao_release(void) {
-    pthread_mutex_lock(&ao_lock);
-    ao_hold = false;
-    pthread_cond_broadcast(&ao_cond);
-    pthread_mutex_unlock(&ao_lock);
 }
 int32_t scePadSetMotionSensorState(int32_t h, bool on) { assert(h == open_result); motion_state = on; return 0; }
 int32_t scePadSetTiltCorrectionState(int32_t h, bool on) { assert(h == open_result); tilt_state = on; return 0; }
@@ -401,33 +339,32 @@ int main(void) {
     report[0] = 0x20 | 0x80;  // speaker-only report: no trigger fields
     assert(SDL_SendGamepadEffect(gp, report, sizeof report) && trigger_calls == before_trigger + 2);
 
-    // Haptics: the vibration port opens at 48 kHz/256 frames and mode 1 replaces legacy motors; stopping restores mode 2.
-    ao_start();
-    assert(ps5_haptics(gp, true, 1.0f) && g_haptics.started && ao_last_format == HAPTIC_FORMAT_S16_STEREO);
-    assert(mode_last == PAD_VIBRATION_MODE_HAPTICS && mode_calls == 2);
-    ao_wait_output();
-    assert(ao_output_calls > 0 && ao_peak > 0);
-    assert(ps5_haptics(gp, true, 0.5f) && ao_open_calls == 1 && mode_calls == 2);
-    assert(atomic_load(&g_haptics.scale) == 0.5f);
-    ao_release();
-    assert(!ps5_haptics(gp, false, 1.0f) && !g_haptics.started && g_haptics.port < 0);
-    assert(ao_drain_calls == 1 && ao_close_calls == 1 && mode_last == PAD_VIBRATION_MODE_RUMBLE);
-    // F32 fallback when the console refuses the S16 stereo vibration format.
-    ao_refuse_s16 = true;
-    int opens_before_f32 = ao_open_calls;
-    ao_start();
-    assert(ps5_haptics(gp, true, 1.0f) && g_haptics.started && ao_last_format == HAPTIC_FORMAT_F32_STEREO);
-    assert(ao_open_calls == opens_before_f32 + 2 && mode_last == PAD_VIBRATION_MODE_HAPTICS);
-    ao_wait_output();
-    ao_release();
-    assert(!ps5_haptics(gp, false, 1.0f) && mode_last == PAD_VIBRATION_MODE_RUMBLE);
-    ao_refuse_s16 = false;
-    // A failed port open falls back to legacy motors and does not enter haptics mode.
-    ao_open_result = -1;
-    int modes_before_fail = mode_calls;
-    assert(!ps5_haptics(gp, true, 1.0f) && !g_haptics.started && mode_calls == modes_before_fail);
-    ps5_haptics_stop();
-    ao_open_result = 8;
+    // DualSense haptics: compatible-mode large/small motors take the game's left/right device amplitudes with the
+    // 2x square-root lift (0.1 -> 161 and 0.05 -> 114 of 255), scaled by strength, with a 50 ms lease and stop on release.
+    int vib_before_haptics = vib_calls;
+    assert(ps5_haptics(gp, true, 1.0f) && vib_calls == vib_before_haptics + 1);
+    assert(vib.large_motor == 161 && vib.small_motor == 114);
+    assert(ps5_haptics(gp, true, 1.0f) && vib_calls == vib_before_haptics + 1);  // (unchanged)
+    assert(ps5_haptics(gp, true, 0.5f) && vib_calls == vib_before_haptics + 2);
+    assert(vib.large_motor == 81 && vib.small_motor == 57);
+    assert(ps5_haptics(gp, true, 0.5f) && vib_calls == vib_before_haptics + 2);
+    now_ns += 60000000ull;
+    assert(ps5_haptics(gp, true, 0.5f) && vib_calls == vib_before_haptics + 3);  // (lease refreshed)
+    assert(!ps5_haptics(gp, false, 1.0f) && vib_calls == vib_before_haptics + 4);
+    assert(vib.large_motor == 0 && vib.small_motor == 0);
+    // A failed write leaves the haptic route to the legacy path, and the next request recovers.
+    vib_result = -5;
+    assert(!ps5_haptics(gp, true, 1.0f) && vib_calls == vib_before_haptics + 5);
+    vib_result = 0;
+    assert(ps5_haptics(gp, true, 1.0f) && vib_calls == vib_before_haptics + 6);
+    assert(vib.large_motor == 161 && vib.small_motor == 114);
+    assert(!ps5_haptics(gp, false, 1.0f) && vib_calls == vib_before_haptics + 7);
+    assert(vib.large_motor == 0 && vib.small_motor == 0);
+    // Adding the game's high band is a linear sum, capped at full scale.
+    haptic_high[0] = haptic_high[1] = 1.0f;
+    assert(ps5_haptics(gp, true, 1.0f) && vib.large_motor == 255 && vib.small_motor == 255);
+    haptic_high[0] = haptic_high[1] = 0;
+    assert(!ps5_haptics(gp, false, 1.0f) && vib.large_motor == 0 && vib.small_motor == 0);
 
     // The system takes the controller: removed, nothing held, the motors stopped; the removed gamepad keeps its id
     // until input.c closes it. Back: a new gamepad, its sensors configured afresh
@@ -436,7 +373,7 @@ int main(void) {
     assert(count(SDL_EVENT_GAMEPAD_REMOVED) == 1 && find(SDL_EVENT_GAMEPAD_REMOVED, 0)->gdevice.which == id);
     assert(trigger_calls == before_trigger + 3 && trigger_param.command[0].mode == PAD_TRIGGER_EFFECT_OFF &&
            trigger_param.command[1].mode == PAD_TRIGGER_EFFECT_OFF);
-    assert(SDL_GetGamepadID(gp) == id && vib.large_motor == 0 && vib_calls == 8);
+    assert(SDL_GetGamepadID(gp) == id && vib.large_motor == 0);
     assert(!SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_EAST) && SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX) == 0);
     assert(!SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_RumbleGamepad(gp, 0, 0, 100) && !SDL_RumbleGamepad(gp, 1 << 15, 0, 100));
     SDL_CloseGamepad(gp);

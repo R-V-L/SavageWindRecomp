@@ -12,8 +12,9 @@
 // intercepted by the system, or from a new connection generation, removes the gamepad (input.c then reads nothing
 // pressed, sticks centred; motion.c forgets its orientation, timing and calibration; the motors stop); the next usable
 // record adds it again as a new gamepad, its motion sensors configured afresh. Rumble (vibration.c) is
-// scePadSetVibration, or native haptics through the controller's vibration audio port; adaptive triggers use
-// scePadSetTriggerEffect. A user logging out closes the pad; a user logging in while none is signed in opens theirs.
+// scePadSetVibration, and controls > DualSense haptics maps the game's two switch vibration values to compatible
+// mode's large/small motors; adaptive triggers use scePadSetTriggerEffect. A user logging out closes the pad; a user
+// logging in while none is signed in opens theirs.
 //
 // Keyboards and mice (../ps5-native-gamepad-input-research KEYBOARD-MOUSE.md): their sysmodules are loaded once, then
 // device indexes 0 and 1 of each are opened for the signed-in user (one receiver can put its keyboard on one index and
@@ -72,7 +73,7 @@ int32_t scePadGetControllerInformation(int32_t handle, PadInformation *info);
 typedef struct { uint8_t large_motor, small_motor; } PadVibration;
 int32_t scePadSetVibration(int32_t handle, const PadVibration *vibration);
 int32_t scePadSetVibrationMode(int32_t handle, int32_t mode);
-enum { PAD_VIBRATION_MODE_HAPTICS = 1, PAD_VIBRATION_MODE_RUMBLE = 2 };
+enum { PAD_VIBRATION_MODE_RUMBLE = 2 };
 
 // scePadSetTriggerEffect's 120-byte parameter: the mode is a 32-bit enum and the command data 48 bytes.
 enum {
@@ -98,18 +99,6 @@ _Static_assert(sizeof(PadTriggerEffectCommand) == 56, "scePadSetTriggerEffect co
 _Static_assert(sizeof(PadTriggerEffectParam) == 120, "scePadSetTriggerEffect parameter");
 int32_t scePadSetTriggerEffect(int32_t handle, const PadTriggerEffectParam *param);
 
-// The DualSense's vibration audio port (type 10) carries the haptic waveforms, shared with the game's main output.
-int32_t sceAudioOutInit(void);
-int32_t sceAudioOutOpen(int32_t user_id, int32_t port_type, int32_t index, uint32_t frames, uint32_t rate,
-                        uint32_t format);
-int32_t sceAudioOutOutput(int32_t port, const void *pcm);
-int32_t sceAudioOutClose(int32_t port);
-#define AUDIOOUT_ALREADY_INITIALIZED 0x8026000eu
-#define AUDIOOUT_PORT_VIBRATION 10
-#define HAPTIC_RATE 48000
-#define HAPTIC_GRAIN 256
-#define HAPTIC_FORMAT_S16_STEREO 1
-#define HAPTIC_FORMAT_F32_STEREO 4
 
 // scePadRead's 120-byte record
 typedef struct {
@@ -349,20 +338,8 @@ static void motion_log(void) {
 
 // ---- DualSense trigger effects and haptics
 // Adaptive triggers come here as the 47-byte DualSense output report runtime/hle/vibration.c builds; its trigger zones
-// map to the console's multi-position feedback effect. Haptics use the controller's vibration audio port (type 10):
-// the event loop starts and stops a 48 kHz stereo worker, while the game's HD rumble values stay in vibration.c.
-#define TAU 6.283185307179586f
-
-typedef struct { float phase, amp; } HapticOsc;
-static float haptic_band(float f, float lo, float hi, float def) {
-    return !(f > 0) ? def : f < lo ? lo : f > hi ? hi : f;
-}
-static float haptic_osc(HapticOsc *o, float freq, float amp, float slew) {
-    o->amp += (amp - o->amp) * slew;
-    o->phase += freq * (TAU / HAPTIC_RATE);
-    if (o->phase > TAU) o->phase -= TAU;
-    return sinf(o->phase) * o->amp;
-}
+// map to the console's multi-position feedback effect. The game's HD rumble values stay in vibration.c; compatible-mode
+// large/small motors carry its left/right amplitudes.
 
 static atomic_bool g_trigger_active;
 
@@ -401,196 +378,85 @@ static void trigger_effect_from_report(const uint8_t *r, PadTriggerEffectParam *
     }
 }
 
+// Compatible mode 2 motors: left device drives the large motor, right device the small one. The game's amplitudes
+// are small (0.005-0.1), so a 2x square-root perceptual lift raises them; 0 stays 0 and 1 stays 1.
+static float haptic_curve(float a) {
+    if (!isfinite(a) || a <= 0) return 0;
+    float b = 2.0f * sqrtf(a);
+    return b > 1 ? 1 : b;
+}
+
 static struct {
     pthread_mutex_t lock;
-    pthread_t thread;
-    bool started;
-    atomic_bool stop;
-    atomic_bool failed;
-    atomic_int output_error;
-    _Atomic float scale;
-    int32_t port;
-    int32_t handle;
-    bool float32;
-    uint64_t next_try_ns;
+    uint8_t motor_large, motor_small;
+    uint64_t motor_sent_ns;
+    bool motor_active;
+    bool told_motors;
     bool told_error;
-} g_haptics = {.lock = PTHREAD_MUTEX_INITIALIZER, .port = -1, .handle = -1};
+} g_haptics = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
-static void *haptics_worker(void *arg) {
-    (void)arg;
-    const int32_t port = g_haptics.port;
-    const bool float32 = g_haptics.float32;
-    HapticOsc o[2][2] = {{{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}};
-    union { int16_t s16[HAPTIC_GRAIN * 2]; float f32[HAPTIC_GRAIN * 2]; } buf;
-    while (!atomic_load_explicit(&g_haptics.stop, memory_order_acquire)) {
-        VibrationValue v[2] = {vibration_get(3), vibration_get(0x10003)};
-        float k = atomic_load_explicit(&g_haptics.scale, memory_order_relaxed);
-        if (!(k >= 0) || k > 1e6f) k = 0;
-        for (int i = 0; i < HAPTIC_GRAIN; i++) {
-            for (int side = 0; side < 2; side++) {
-                float x = haptic_osc(&o[side][0], haptic_band(v[side].low_frequency, 40, 626, 160),
-                                     v[side].low_amplitude * k, 0.01f) +
-                          haptic_osc(&o[side][1], haptic_band(v[side].high_frequency, 81, 1253, 320),
-                                     v[side].high_amplitude * k, 0.01f);
-                if (!(x > -1)) x = -1;  // (also catches NaN)
-                if (x > 1) x = 1;
-                if (float32) {
-                    buf.f32[2 * i + side] = x;
-                } else {
-                    long q = lroundf(x * 32767.f);
-                    if (q > 32767) q = 32767;
-                    if (q < -32768) q = -32768;
-                    buf.s16[2 * i + side] = (int16_t)q;
-                }
-            }
-        }
-        const void *pcm = float32 ? (const void *)buf.f32 : (const void *)buf.s16;
-        int32_t r = sceAudioOutOutput(port, pcm);
-        if (r < 0) {
-            atomic_store_explicit(&g_haptics.output_error, r, memory_order_relaxed);
-            atomic_store_explicit(&g_haptics.failed, true, memory_order_release);
-            break;
-        }
-    }
-    return NULL;
-}
-
-static void haptics_warn(int32_t error, const char *what) {
-    if (g_haptics.told_error) return;
-    g_haptics.told_error = true;
-    LOG("[input] DualSense haptics unavailable (%s: %#x); using the legacy motors\n", what, (unsigned)error);
-}
-
-// Stop the worker and close the port, then leave the pad in compatible mode for legacy rumble. lock held.
+// Stop the motors. lock held.
 static void haptics_cleanup_locked(void) {
-    if (g_haptics.started) {
-        atomic_store_explicit(&g_haptics.stop, true, memory_order_release);
-        pthread_join(g_haptics.thread, NULL);
-        g_haptics.started = false;
-    }
-    if (g_haptics.port >= 0) {
-        if (!atomic_load_explicit(&g_haptics.failed, memory_order_acquire))
-            (void)sceAudioOutOutput(g_haptics.port, NULL);  // (wait for queued blocks before closing)
-        int32_t r = sceAudioOutClose(g_haptics.port);
-        if (r < 0) LOG("[input] sceAudioOutClose(vibration port) failed: %#x\n", (unsigned)r);
-        g_haptics.port = -1;
-    }
-    if (g_haptics.handle >= 0) {
-        int32_t handle = g_haptics.handle;
-        g_haptics.handle = -1;
-        int32_t mode = scePadSetVibrationMode(handle, PAD_VIBRATION_MODE_RUMBLE);
-        if (mode < 0) LOG("[input] scePadSetVibrationMode(handle %d, mode 2) failed: %#x\n", handle, (unsigned)mode);
+    if (g_haptics.motor_active && g_pad.handle >= 0) {
         PadVibration stop = {0, 0};
-        (void)scePadSetVibration(handle, &stop);
+        (void)scePadSetVibration(g_pad.handle, &stop);
     }
-    atomic_store_explicit(&g_haptics.failed, false, memory_order_relaxed);
-    atomic_store_explicit(&g_haptics.output_error, 0, memory_order_relaxed);
-}
-
-// Open the vibration port, select haptics mode 1 and start the worker. lock held.
-static bool haptics_start_locked(void) {
-    int32_t r = sceAudioOutInit();
-    if (r < 0 && (uint32_t)r != AUDIOOUT_ALREADY_INITIALIZED) {
-        haptics_warn(r, "sceAudioOutInit");
-        return false;
-    }
-    int32_t port = sceAudioOutOpen(g_pad.user, AUDIOOUT_PORT_VIBRATION, 0, HAPTIC_GRAIN, HAPTIC_RATE,
-                                  HAPTIC_FORMAT_S16_STEREO);
-    bool float32 = false;
-    if (port < 0) {
-        int32_t f = sceAudioOutOpen(g_pad.user, AUDIOOUT_PORT_VIBRATION, 0, HAPTIC_GRAIN, HAPTIC_RATE,
-                                    HAPTIC_FORMAT_F32_STEREO);
-        if (f >= 0) port = f, float32 = true;
-        else r = f;
-    }
-    if (port < 0) {
-        haptics_warn(r, "sceAudioOutOpen(port 10)");
-        return false;
-    }
-    PadVibration stop = {0, 0};
-    (void)scePadSetVibration(g_pad.handle, &stop);
-    g_pad.rumble[0] = g_pad.rumble[1] = 0;
-    g_pad.rumble_until_ns = 0;
-    int32_t mode = scePadSetVibrationMode(g_pad.handle, PAD_VIBRATION_MODE_HAPTICS);
-    if (mode < 0) {
-        (void)sceAudioOutClose(port);
-        haptics_warn(mode, "scePadSetVibrationMode(mode 1)");
-        return false;
-    }
-    g_haptics.port = port;
-    g_haptics.float32 = float32;
-    g_haptics.handle = g_pad.handle;
-    atomic_store_explicit(&g_haptics.stop, false, memory_order_relaxed);
-    atomic_store_explicit(&g_haptics.failed, false, memory_order_relaxed);
-    atomic_store_explicit(&g_haptics.output_error, 0, memory_order_relaxed);
-    int err = pthread_create(&g_haptics.thread, NULL, haptics_worker, NULL);
-    if (err != 0) {
-        (void)sceAudioOutClose(port);
-        g_haptics.port = -1;
-        g_haptics.handle = -1;
-        (void)scePadSetVibrationMode(g_pad.handle, PAD_VIBRATION_MODE_RUMBLE);
-        haptics_warn(err, "haptics worker thread");
-        return false;
-    }
-    g_haptics.started = true;
+    g_haptics.motor_large = g_haptics.motor_small = 0;
+    g_haptics.motor_sent_ns = 0;
+    g_haptics.motor_active = false;
+    g_haptics.told_motors = false;
     g_haptics.told_error = false;
-    LOG("[input] DualSense haptics: port %d, 48 kHz stereo %s, 256 frames, vibration mode 1\n", port,
-        float32 ? "F32" : "S16");
-    return true;
 }
 
 // Called by runtime/hle/dualsense_haptics.c on the event thread while the setting is on.
 bool ps5_haptics(SDL_Gamepad *pad, bool wanted, float strength) {
     if (!(strength >= 0) || strength > 1e6f) strength = 0;
     pthread_mutex_lock(&g_haptics.lock);
-    bool active = g_haptics.started && !atomic_load_explicit(&g_haptics.failed, memory_order_acquire);
-    if (!wanted || !ours(pad)) {
-        if (g_haptics.started || g_haptics.port >= 0 || g_haptics.handle >= 0) haptics_cleanup_locked();
-        g_haptics.next_try_ns = 0;
-        g_haptics.told_error = false;
+    if (!wanted || !ours(pad) || !g_pad.present || g_pad.handle < 0) {
+        if (g_haptics.motor_active || g_haptics.motor_large || g_haptics.motor_small) haptics_cleanup_locked();
         pthread_mutex_unlock(&g_haptics.lock);
         return false;
     }
-    atomic_store_explicit(&g_haptics.scale, strength, memory_order_relaxed);
-    if (active) {
-        pthread_mutex_unlock(&g_haptics.lock);
-        return true;
+    VibrationValue v[2] = {vibration_get(3), vibration_get(0x10003)};
+    uint8_t large = 0, small = 0;
+    for (int side = 0; side < 2; side++) {
+        float a = v[side].low_amplitude + v[side].high_amplitude;
+        if (!(a > 0)) a = 0;
+        if (a > 1) a = 1;
+        float amp = haptic_curve(a) * strength;
+        if (amp > 1) amp = 1;
+        if (side == 0) large = (uint8_t)lroundf(amp * 255.0f);
+        else small = (uint8_t)lroundf(amp * 255.0f);
     }
-    if (g_haptics.started || g_haptics.port >= 0 || g_haptics.handle >= 0) {
-        bool failed = atomic_load_explicit(&g_haptics.failed, memory_order_acquire);
-        int32_t err = atomic_load_explicit(&g_haptics.output_error, memory_order_relaxed);
-        haptics_cleanup_locked();
-        if (failed) {
-            uint64_t now = plat_now_ns();
-            g_haptics.next_try_ns = now + 2000000000ull;
+    uint64_t now = plat_now_ns();
+    bool changed = large != g_haptics.motor_large || small != g_haptics.motor_small;
+    if (changed || ((large || small) && now - g_haptics.motor_sent_ns >= 50000000ull)) {
+        PadVibration m = {large, small};
+        int32_t r = scePadSetVibration(g_pad.handle, &m);
+        if (r < 0) {
             if (!g_haptics.told_error) {
                 g_haptics.told_error = true;
-                LOG("[input] DualSense haptics output failed: %#x; using the legacy motors\n", (unsigned)err);
+                LOG("[input] DualSense haptics: scePadSetVibration failed: %#x\n", (unsigned)r);
             }
             pthread_mutex_unlock(&g_haptics.lock);
             return false;
         }
+        g_haptics.motor_large = large;
+        g_haptics.motor_small = small;
+        g_haptics.motor_sent_ns = now;
+        g_haptics.motor_active = large || small;
+        if (!g_haptics.told_motors) {
+            g_haptics.told_motors = true;
+            LOG("[input] DualSense haptics: compatible large/small motors, lifted game amplitudes\n");
+        }
     }
-    if (!g_pad.present || g_pad.handle < 0) {
-        pthread_mutex_unlock(&g_haptics.lock);
-        return false;
-    }
-    uint64_t now = plat_now_ns();
-    if (now < g_haptics.next_try_ns) {
-        pthread_mutex_unlock(&g_haptics.lock);
-        return false;
-    }
-    bool ok = haptics_start_locked();
-    g_haptics.next_try_ns = ok ? 0 : now + 2000000000ull;
     pthread_mutex_unlock(&g_haptics.lock);
-    return ok;
+    return true;
 }
 
 void ps5_haptics_stop(void) {
     pthread_mutex_lock(&g_haptics.lock);
-    if (g_haptics.started || g_haptics.port >= 0 || g_haptics.handle >= 0) haptics_cleanup_locked();
-    g_haptics.next_try_ns = 0;
-    g_haptics.told_error = false;
+    if (g_haptics.motor_active || g_haptics.motor_large || g_haptics.motor_small) haptics_cleanup_locked();
     pthread_mutex_unlock(&g_haptics.lock);
 }
 

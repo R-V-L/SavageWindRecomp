@@ -23,8 +23,9 @@ the game: with it on, the game sees an Xbox controller.
 
 Controls > DualSense haptics (off by default): with a DualSense on a USB cable, the game's HD rumble plays on the
 controller's own actuators, left and right, with its own frequencies. The controller must show up as a sound device with
-four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. On PS5 the console's native
-controller audio carries the haptic waveforms directly, without a cable or sound device.
+four channels, as Windows and Linux do over USB; over Bluetooth the normal rumble stays. On PS5 it uses the console's
+compatible two-motor vibration, driven from the game's left/right amplitudes with a 2× square-root lift for quiet
+pulses; that route does not carry the frequency detail of the game's HD rumble.
 
 Audio / Controls > DualSense speaker (off by default): with a DualSense on a USB cable (and Steam Input off for the game),
 handheld cues (Sheikah Slate, Sensor, Korok, Champion ready, heart alert, runes: Remote Bomb, Cryonis) and tactile layers (bow release twang,
