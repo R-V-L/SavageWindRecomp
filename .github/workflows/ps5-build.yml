@@ -1,0 +1,299 @@
+# Build the console-only PS5 title on a GitHub-hosted Ubuntu 26.04 runner and upload only the
+# audited public candidate ZIP. No repository secrets are used, permissions are read-only, and
+# the release packager works from an explicit file allowlist; the final ZIP is audited again
+# before the single artifact upload.
+name: PS5 build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['ps5-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ps5-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    env:
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/microsoft /opt/google /usr/share/swift /opt/az /usr/lib/mono
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential make m4 patch pkg-config cmake ninja-build meson \
+            git curl wget ca-certificates rsync zip unzip xz-utils nasm libtool \
+            clang-18 clang++-18 lld-18 llvm-18 llvm-18-dev llvm-18-linker-tools llvm-18-runtime \
+            libclang-18-dev libclang-common-18-dev libclang-rt-18-dev libclang-cpp18 libclang1-18 libllvm18 \
+            clang-19 llvm-19 llvm-19-dev llvm-19-tools llvm-19-linker-tools llvm-19-runtime \
+            libclang-19-dev libclang-19-dev libclang-common-19-dev libclang-cpp19 libllvm19 \
+            libclc-19 libclc-19-dev libllvmspirvlib19.1 libllvmspirvlib-19-dev llvm-spirv-19 \
+            glslang-tools spirv-tools spirv-headers \
+            python3-venv python3-pip python3-mako python3-markupsafe \
+            zlib1g-dev libncurses-dev libffi-dev libxml2-dev libdrm-dev libudev-dev
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          for tool in clang-18 clang++-18 llvm-nm-18 llvm-config-19 meson ninja cmake; do
+            command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }
+          done
+
+      - name: Python virtual environment
+        run: |
+          set -euo pipefail
+          python3 -m venv build/ps5/venv
+          echo "$PWD/build/ps5/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Refuse private game inputs and generated game code
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path.cwd()
+          for directory, dirs, files in os.walk(root, followlinks=False):
+              rel = Path(directory).relative_to(root)
+              if not rel.parts:
+                  dirs[:] = [d for d in dirs if d != '.git']
+              for name in dirs:
+                  path = rel / name
+                  if len(path.parts) == 1 and (name in {'input', 'extracted', 'generated', 'keys', 'dump'}
+                                               or name.startswith(('extracted-', 'generated-'))):
+                      raise SystemExit(f'Private game directory in workspace: {path}')
+              for name in files:
+                  path = rel / name
+                  low = name.lower()
+                  if (low.endswith(('.nsp', '.xci', '.nca', '.nsz', '.xcz', '.keys'))
+                      or low in {'main.npdm', 'libgamecode.a'}
+                      or re.fullmatch(r'(main|sdk|subsdk\d+)_\d+\.c', low)):
+                      raise SystemExit(f'Private game file in workspace: {path}')
+                  if not (root / path).is_symlink():
+                      with (root / path).open('rb') as f:
+                          if f.read(4) == b'NSO0':
+                              raise SystemExit(f'Private NSO in workspace: {path}')
+          PY
+
+      - name: Prepare pinned dependencies
+        run: |
+          set -euo pipefail
+          parent=$(dirname "$GITHUB_WORKSPACE")
+          checkout() {
+            local path=$1 url=$2 revision=$3
+            if [[ ! -d "$path/.git" ]]; then
+              git init "$path"
+              git -C "$path" remote add origin "$url"
+            fi
+            git -C "$path" fetch --depth 1 origin "$revision"
+            git -C "$path" checkout --detach --force "$revision"
+          }
+          mkdir -p "$parent/forever"
+          checkout "$parent/forever/PS5_PayloadSDK" https://github.com/bizkut/ps5-forever-sdk.git \
+            "$(awk '$1 == "payload-sdk" { print $3 }' ps5/deps.lock)"
+          checkout "$parent/PS5_MihawkGen" https://github.com/mihawk-99/PS5_MihawkGen.git \
+            "$(awk '$1 == "mihawkgen" { print $NF }' ps5/deps.lock)"
+          checkout "$parent/nstool2" https://github.com/Clearmist/nstool.git \
+            "$(awk '$1 == "nstool2" { print $3 }' ps5/deps.lock)"
+          git -C "$parent/nstool2" submodule update --init --recursive
+          zlib="$parent/forever/PS5_Vulkan/.deps/native/zlib"
+          mkdir -p "$zlib"
+          read -r zlib_url zlib_sha < <(awk '$1 == "zlib-source" { sub(/^sha256:/, "", $3); print $2, $3 }' ps5/deps.lock)
+          curl -fL --retry 3 "$zlib_url" -o "$zlib/zlib.tar.gz"
+          echo "$zlib_sha  $zlib/zlib.tar.gz" | sha256sum --check --strict
+          tar -xzf "$zlib/zlib.tar.gz" -C "$zlib"
+          bash ps5/tools/setup-deps.sh
+          sandbox="$GITHUB_WORKSPACE/.deps/ps5/radv-source/forever"
+          checkout "$sandbox/ps5-proton/ps5-wow" https://github.com/bizkut/ps5-forever.git \
+            "$(awk '$1 == "radv-recipe" { print $3 }' ps5/deps.lock)"
+          checkout "$sandbox/PS5_Vulkan" https://github.com/bizkut/ps5-forever-vulkan.git \
+            "$(awk '$1 == "radv-vulkan" { print $3 }' ps5/deps.lock)"
+          checkout "$sandbox/PS5_Mesa" https://github.com/bizkut/ps5-forever-mesa.git \
+            "$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)"
+          mkdir -p "$sandbox/PS5_Vulkan/.deps/native" .deps/ps5/radv
+          ln -sfn "$GITHUB_WORKSPACE/.deps/ps5/ps5-payload-sdk" "$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk"
+          radv_install="$GITHUB_WORKSPACE/.deps/ps5/radv-source/install-$(sha256sum ps5/tools/meson-radv.sh | cut -c1-16)"
+          PS5_RADV_REVISION="$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)" \
+            PS5_RADV_INSTALL="$radv_install" \
+            PS5_RADV_SDK_MAP="$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk" \
+            MESON="$GITHUB_WORKSPACE/ps5/tools/meson-radv.sh" \
+            LLVM_CONFIG="$(command -v llvm-config-19)" JOBS="$(nproc)" \
+            python3 "$sandbox/ps5-proton/ps5-wow/ps5/radv/build-radv.py"
+          cp "$radv_install/lib/libvulkan_radeon.ps5.a" .deps/ps5/radv/
+          cp -a "$radv_install/include" .deps/ps5/radv/
+          sha256sum .deps/ps5/radv/libvulkan_radeon.ps5.a
+          pin=$(awk '$1 == "radv-archive" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
+          echo "$pin  .deps/ps5/radv/libvulkan_radeon.ps5.a" | sha256sum --check --strict
+          headers_pin=$(awk '$1 == "radv-headers" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
+          headers_hash=$(find .deps/ps5/radv/include -type f -printf '%P\n' | LC_ALL=C sort |
+            (cd .deps/ps5/radv/include && xargs -d '\n' sha256sum) | sha256sum | cut -d' ' -f1)
+          [[ "$headers_hash" == "$headers_pin" ]] || { echo 'RADV header cache mismatch' >&2; exit 1; }
+
+      - name: Build pinned LLVM for the console generator
+        run: |
+          set -euo pipefail
+          llvm=build/ps5/llvm
+          key=$(cat ps5/tools/build-llvm-ps5.sh ps5/patches/llvm-18-ps5-*.patch ps5/deps.lock | sha256sum)
+          archive="$llvm/llvm-project-18.1.8.src.tar.xz"
+          source_sha=0b58557a6d32ceee97c8d533a59b9212d87e0fc4d2833924eb6c611247db2f2a
+          if [[ -f $llvm/.release-key && $(<"$llvm/.release-key") == "$key" && -f $llvm/.release-digests ]] &&
+             echo "$source_sha  $archive" | sha256sum --check --strict &&
+             sha256sum --check --strict "$llvm/.release-digests" &&
+             [[ -x $llvm/host/bin/llvm-config && -f $llvm/target/lib/libclangCodeGen.a ]]; then
+            echo 'Reusing digest-verified LLVM build'
+          else
+            rm -rf -- "$llvm/host" "$llvm/target"
+            bash ps5/tools/build-llvm-ps5.sh
+            (find "$llvm/host/lib" "$llvm/target/lib" -maxdepth 1 -name '*.a' -type f -print0;
+             printf '%s\0' "$llvm/host/bin/llvm-config" "$llvm/host/bin/llvm-tblgen" \
+               "$llvm/host/bin/clang-tblgen") | sort -z | xargs -0 sha256sum > "$llvm/.release-digests"
+            printf '%s\n' "$key" > "$llvm/.release-key"
+          fi
+
+      - name: Prepare host test dependencies
+        run: |
+          set -euo pipefail
+          PYTHON=python3 bash ps5/tools/build-capstone-ps5.sh
+          rm -rf -- build/ps5/importer/host/source
+          make -C ps5/importer package
+
+      - name: Run host tests without game files
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          make -C ps5/storagebroker host-test
+          bash tools/test_gamecode_link.sh
+          bash tools/test_gamecode_identity.sh
+          bash tools/test_gamecode_receipt.sh
+          bash tools/test_gamecode_settings.sh
+          cc -std=c11 -O2 tools/test_home_art_gate.c -o build/test_home_art_gate
+          build/test_home_art_gate
+          cc -std=c11 -O2 tools/test_text_sdf.c -lm -pthread -o build/test_text_sdf
+          build/test_text_sdf
+          make test-ps5-video-defaults
+          cc -std=c11 -O2 tools/test_dynamic_resolution.c runtime/ps5/dynamic_resolution.c -lm \
+            -o build/test_dynamic_resolution
+          build/test_dynamic_resolution
+          clang -std=c11 -Wall -Wextra tests/test_ps5_keyboard_utf.c -o build/test_ps5_keyboard_utf
+          build/test_ps5_keyboard_utf
+          clang -std=c11 -Wall -Wextra tests/test_ps5_keyboard.c -o build/test_ps5_keyboard
+          build/test_ps5_keyboard
+          make test-ps5-triage
+
+      - name: Build console title and storage broker
+        run: |
+          set -euo pipefail
+          PS5_GAMECODE=console PYTHON=python3 bash ps5/tools/build-game.sh
+          make -C ps5/storagebroker
+          git status --porcelain --untracked-files=normal
+          [[ -z $(git status --porcelain --untracked-files=normal) ]] || {
+            echo 'Build modified the checkout' >&2; exit 1;
+          }
+
+      - name: Package public candidate
+        run: |
+          set -euo pipefail
+          bash ps5/tools/package-public-release.sh --candidate
+          shopt -s nullglob
+          archives=(build/ps5/releases/SavageWind-PS5-candidate-*.zip)
+          [[ ${#archives[@]} == 1 ]] || { echo "expected one candidate archive, got ${#archives[@]}" >&2; exit 1; }
+          archive=${archives[0]}
+          (cd build/ps5/releases && sha256sum "$(basename "$archive")" > SHA256SUMS)
+          echo "RELEASE_ARCHIVE=$(basename "$archive")" >> "$GITHUB_ENV"
+
+      - name: Audit public artifact before upload
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import zipfile
+
+          releases = pathlib.Path('build/ps5/releases')
+          zips = list(releases.glob('SavageWind-PS5-candidate-*.zip'))
+          assert len(zips) == 1, zips
+          archive = zips[0]
+
+          allowed_top = {'PPSA90212', 'notices', 'storagebroker.elf', 'README.txt', 'LICENSE', 'SOURCE.txt'}
+          allowed_images = {
+              'PPSA90212/sce_sys/icon0.png',
+              'PPSA90212/home-art-original-icon0.png',
+          }
+          forbidden_ext = {
+              '.nsp', '.xci', '.nca', '.nsz', '.xcz', '.keys', '.sav', '.sarc', '.ssarc',
+              '.bfstm', '.bwav', '.bars', '.bfres', '.sbfres', '.bntx', '.pack', '.byml',
+              '.sbyml', '.msbt', '.bfevfl', '.log', '.ini', '.db', '.sqlite', '.jpg',
+              '.jpeg', '.webp', '.mp4', '.webm', '.mkv', '.mov',
+          }
+          forbidden_parts = {
+              'import', 'save', 'saves', 'screenshots', 'captures', 'cache', 'generated',
+              'extracted', 'evidence', '.git', 'logs', 'tmp', 'temp', 'keys', 'dump', 'input',
+          }
+          required = {
+              'LICENSE', 'README.txt', 'SOURCE.txt', 'storagebroker.elf',
+              'PPSA90212/eboot.bin', 'PPSA90212/storagebroker.elf',
+              'PPSA90212/sce_module/libc.prx', 'PPSA90212/sce_sys/param.json',
+              'PPSA90212/sce_sys/icon0.png', 'notices/THIRD_PARTY_NOTICES.txt',
+              'notices/SWEETFX.txt', 'notices/FFMPEG-LGPL3.txt',
+          }
+          magic = (b'NSO0', b'Yaz0', b'SARC', b'BNTX', b'FRES', b'NCA0', b'NCA2', b'NCA3')
+
+          with zipfile.ZipFile(archive) as z:
+              names = z.namelist()
+              assert len(names) == len(set(names)), 'duplicate ZIP members'
+              for name in names:
+                  p = pathlib.PurePosixPath(name)
+                  assert name and '\\' not in name and not p.is_absolute() and '..' not in p.parts, name
+                  assert p.parts[0] in allowed_top, f'unexpected top-level member: {name}'
+                  if len(p.parts) == 1:
+                      assert p.name in {'storagebroker.elf', 'README.txt', 'LICENSE', 'SOURCE.txt'}, name
+                  in_headers = len(p.parts) >= 3 and p.parts[:2] == ('PPSA90212', 'gamecode-include') and (
+                      p.parts[2] in {'include', 'clang-include', 'runtime'} or p.name == 'hle_symbols.txt')
+                  if not in_headers:
+                      assert not any(part.lower() in forbidden_parts for part in p.parts), f'forbidden path: {name}'
+                  else:
+                      assert len(p.parts) >= 3 and (p.parts[2] in {'include', 'clang-include', 'runtime'} or
+                                                    p.name == 'hle_symbols.txt'), f'unexpected header path: {name}'
+                  ext = p.suffix.lower()
+                  assert ext not in forbidden_ext, f'forbidden file type: {name}'
+                  if ext in {'.png', '.jpg', '.jpeg', '.dds', '.webp'}:
+                      assert name in allowed_images, f'unapproved image: {name}'
+                  if p.parts[0] == 'notices':
+                      assert len(p.parts) == 2 and ext == '.txt', f'unexpected notice path: {name}'
+                  data = z.read(name)
+                  assert not data.startswith(magic), f'game/key container magic in {name}'
+              missing = required - set(names)
+              assert not missing, f'missing required members: {sorted(missing)}'
+              source = z.read('SOURCE.txt')
+              assert b'@COMMIT@' not in source and b'@TAG@' not in source, 'unresolved source placeholder'
+              print(f'Audit passed: {archive.name}, {len(names)} members, {archive.stat().st_size} bytes')
+          PY
+
+      - name: Upload audited candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: savagewind-ps5-candidate
+          path: |
+            build/ps5/releases/${{ env.RELEASE_ARCHIVE }}
+            build/ps5/releases/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
