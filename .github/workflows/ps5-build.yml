@@ -99,6 +99,25 @@ jobs:
                               raise SystemExit(f'Private NSO in workspace: {path}')
           PY
 
+      - name: Restore PS5 dependency build cache
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .deps/ps5/radv
+            .deps/ps5/shaderc
+            .deps/ps5/ffmpeg
+            .deps/ps5/fontlibs
+            .deps/ps5/opensans
+            .deps/ps5/downloads
+            build/ps5/importer
+            build/ps5/capstone
+            build/s9-cpp/deps
+            build/ps5/shaderc
+            build/ps5/ncnn
+            build/ps5/hd-ui-deps
+          key: ps5-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ps5/deps.lock', 'ps5/tools/setup-deps.sh', 'ps5/tools/build-importer.sh', 'ps5/tools/build-shaderc.sh', 'ps5/tools/build-ncnn.sh', 'ps5/tools/setup-ffmpeg.sh', 'ps5/tools/setup-fontlibs.sh', 'ps5/tools/setup-opensans.sh', 'ps5/tools/setup-hd-ui.sh', 'ps5/tools/build-capstone-ps5.sh', 'ps5/tools/meson-radv.sh', 'ps5/importer/**', 'ps5/patches/ncnn-shaderc-glslang.patch') }}
+
       - name: Prepare pinned dependencies
         run: |
           set -euo pipefail
@@ -122,38 +141,57 @@ jobs:
           git -C "$parent/nstool2" submodule update --init --recursive
           zlib="$parent/forever/PS5_Vulkan/.deps/native/zlib"
           mkdir -p "$zlib"
-          zlib_sha=$(awk '$1 == "zlib-source" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
-          # The pinned digest matches this release tarball; zlib.net returns 404 for it now.
-          curl -fL --retry 3 https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
-            -o "$zlib/zlib.tar.gz"
-          echo "$zlib_sha  $zlib/zlib.tar.gz" | sha256sum --check --strict
-          tar -xzf "$zlib/zlib.tar.gz" -C "$zlib"
+          if [[ ! -d "$zlib/zlib-1.3.2" ]]; then
+            zlib_sha=$(awk '$1 == "zlib-source" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
+            # The pinned digest matches this release tarball; zlib.net returns 404 for it now.
+            curl -fL --retry 3 https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
+              -o "$zlib/zlib.tar.gz"
+            echo "$zlib_sha  $zlib/zlib.tar.gz" | sha256sum --check --strict
+            tar -xzf "$zlib/zlib.tar.gz" -C "$zlib"
+          fi
           bash ps5/tools/setup-deps.sh
-          sandbox="$GITHUB_WORKSPACE/.deps/ps5/radv-source/forever"
-          checkout "$sandbox/ps5-proton/ps5-wow" https://github.com/bizkut/ps5-forever.git \
-            "$(awk '$1 == "radv-recipe" { print $3 }' ps5/deps.lock)"
-          checkout "$sandbox/PS5_Vulkan" https://github.com/bizkut/ps5-forever-vulkan.git \
-            "$(awk '$1 == "radv-vulkan" { print $3 }' ps5/deps.lock)"
-          checkout "$sandbox/PS5_Mesa" https://github.com/bizkut/ps5-forever-mesa.git \
-            "$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)"
-          mkdir -p "$sandbox/PS5_Vulkan/.deps/native" .deps/ps5/radv
-          ln -sfn "$GITHUB_WORKSPACE/.deps/ps5/ps5-payload-sdk" "$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk"
-          radv_install="$GITHUB_WORKSPACE/.deps/ps5/radv-source/install-$(sha256sum ps5/tools/meson-radv.sh | cut -c1-16)"
-          PS5_RADV_REVISION="$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)" \
-            PS5_RADV_INSTALL="$radv_install" \
-            PS5_RADV_SDK_MAP="$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk" \
-            MESON="$GITHUB_WORKSPACE/ps5/tools/meson-radv.sh" \
-            LLVM_CONFIG="$(command -v llvm-config-19)" JOBS="$(nproc)" \
-            python3 "$sandbox/ps5-proton/ps5-wow/ps5/radv/build-radv.py"
-          cp "$radv_install/lib/libvulkan_radeon.ps5.a" .deps/ps5/radv/
-          cp -a "$radv_install/include" .deps/ps5/radv/
+          verify_radv() {
+            local pin headers_pin headers_hash
+            [[ -f .deps/ps5/radv/libvulkan_radeon.ps5.a && -d .deps/ps5/radv/include ]] || return 1
+            pin=$(awk '$1 == "radv-archive" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
+            echo "$pin  .deps/ps5/radv/libvulkan_radeon.ps5.a" | sha256sum --check --strict --quiet >/dev/null 2>&1 || return 1
+            headers_pin=$(awk '$1 == "radv-headers" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
+            headers_hash=$(find .deps/ps5/radv/include -type f -printf '%P\n' | LC_ALL=C sort |
+              (cd .deps/ps5/radv/include && xargs -d '\n' sha256sum) | sha256sum | cut -d' ' -f1)
+            [[ "$headers_hash" == "$headers_pin" ]]
+          }
+          if verify_radv; then
+            echo 'Reusing digest-verified RADV archive and headers'
+          else
+            rm -rf -- .deps/ps5/radv
+            sandbox="$GITHUB_WORKSPACE/.deps/ps5/radv-source/forever"
+            checkout "$sandbox/ps5-proton/ps5-wow" https://github.com/bizkut/ps5-forever.git \
+              "$(awk '$1 == "radv-recipe" { print $3 }' ps5/deps.lock)"
+            checkout "$sandbox/PS5_Vulkan" https://github.com/bizkut/ps5-forever-vulkan.git \
+              "$(awk '$1 == "radv-vulkan" { print $3 }' ps5/deps.lock)"
+            checkout "$sandbox/PS5_Mesa" https://github.com/bizkut/ps5-forever-mesa.git \
+              "$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)"
+            mkdir -p "$sandbox/PS5_Vulkan/.deps/native" .deps/ps5/radv
+            ln -sfn "$GITHUB_WORKSPACE/.deps/ps5/ps5-payload-sdk" "$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk"
+            radv_install="$GITHUB_WORKSPACE/.deps/ps5/radv-source/install-$(sha256sum ps5/tools/meson-radv.sh | cut -c1-16)"
+            PS5_RADV_REVISION="$(awk '$1 == "radv-mesa" { print $3 }' ps5/deps.lock)" \
+              PS5_RADV_INSTALL="$radv_install" \
+              PS5_RADV_SDK_MAP="$sandbox/PS5_Vulkan/.deps/native/ps5-payload-sdk" \
+              MESON="$GITHUB_WORKSPACE/ps5/tools/meson-radv.sh" \
+              LLVM_CONFIG="$(command -v llvm-config-19)" JOBS="$(nproc)" \
+              python3 "$sandbox/ps5-proton/ps5-wow/ps5/radv/build-radv.py"
+            cp "$radv_install/lib/libvulkan_radeon.ps5.a" .deps/ps5/radv/
+            cp -a "$radv_install/include" .deps/ps5/radv/
+            verify_radv || { echo 'RADV archive or header cache mismatch' >&2; exit 1; }
+          fi
           sha256sum .deps/ps5/radv/libvulkan_radeon.ps5.a
-          pin=$(awk '$1 == "radv-archive" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
-          echo "$pin  .deps/ps5/radv/libvulkan_radeon.ps5.a" | sha256sum --check --strict
-          headers_pin=$(awk '$1 == "radv-headers" { sub(/^sha256:/, "", $3); print $3 }' ps5/deps.lock)
-          headers_hash=$(find .deps/ps5/radv/include -type f -printf '%P\n' | LC_ALL=C sort |
-            (cd .deps/ps5/radv/include && xargs -d '\n' sha256sum) | sha256sum | cut -d' ' -f1)
-          [[ "$headers_hash" == "$headers_pin" ]] || { echo 'RADV header cache mismatch' >&2; exit 1; }
+
+      - name: Validate restored dependency cache
+        run: |
+          set -euo pipefail
+          if [[ -d .deps/ps5/shaderc && ! -f build/ps5/shaderc/src/third_party/glslang/glslang/Public/ShaderLang.h ]]; then
+            rm -rf -- .deps/ps5/shaderc build/ps5/shaderc
+          fi
 
       - name: Restore pinned LLVM build cache
         id: llvm-cache
@@ -192,8 +230,18 @@ jobs:
           key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
 
       - name: Prepare host test dependencies
+        env:
+          DEPS_CACHE_HIT: ${{ steps.deps-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          if [[ ${DEPS_CACHE_HIT:-false} == true &&
+                -f build/ps5/capstone/libcapstone.a &&
+                -d build/s9-cpp/deps/capstone-5.0.9/src/include &&
+                -d build/ps5/importer/host/source/deps/libmbedtls &&
+                -f build/ps5/importer/ps5-build/build.ninja ]]; then
+            echo 'Reusing cached capstone and importer host builds'
+            exit 0
+          fi
           PYTHON=python3 bash ps5/tools/build-capstone-ps5.sh
           rm -rf -- build/ps5/importer/host/source
           make -C ps5/importer package
@@ -230,6 +278,26 @@ jobs:
           [[ -z $(git status --porcelain --untracked-files=normal) ]] || {
             echo 'Build modified the checkout' >&2; exit 1;
           }
+
+      - name: Save PS5 dependency build cache
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .deps/ps5/radv
+            .deps/ps5/shaderc
+            .deps/ps5/ffmpeg
+            .deps/ps5/fontlibs
+            .deps/ps5/opensans
+            .deps/ps5/downloads
+            build/ps5/importer
+            build/ps5/capstone
+            build/s9-cpp/deps
+            build/ps5/shaderc
+            build/ps5/ncnn
+            build/ps5/hd-ui-deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Package public candidate
         run: |
