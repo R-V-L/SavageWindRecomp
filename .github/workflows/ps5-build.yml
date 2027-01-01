@@ -1,4 +1,4 @@
-# Build the console-only PS5 title on a GitHub-hosted Ubuntu 26.04 runner and upload only the
+# Build the console-only PS5 title on a GitHub-hosted Ubuntu 24.04 runner and upload only the
 # audited public candidate ZIP. No repository secrets are used, permissions are read-only, and
 # the release packager works from an explicit file allowlist; the final ZIP is audited again
 # before the single artifact upload.
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
       PYTHON: python3
@@ -44,19 +44,19 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential make m4 patch pkg-config cmake ninja-build meson \
+            build-essential make m4 patch pkg-config cmake ninja-build \
             git curl wget ca-certificates rsync zip unzip xz-utils nasm libtool \
-            clang-18 clang++-18 lld-18 llvm-18 llvm-18-dev llvm-18-linker-tools llvm-18-runtime \
+            clang-18 lld-18 llvm-18 llvm-18-dev \
             libclang-18-dev libclang-common-18-dev libclang-rt-18-dev libclang-cpp18 libclang1-18 libllvm18 \
-            clang-19 lld-19 llvm-19 llvm-19-dev llvm-19-tools llvm-19-linker-tools llvm-19-runtime \
-            libclang-19-dev libclang-common-19-dev libclang-cpp19 libllvm19 \
+            clang-19 lld-19 llvm-19 llvm-19-dev \
+            libclang-19-dev libclang1-19 libclang-common-19-dev libclang-cpp19 libllvm19 \
             libclc-19 libclc-19-dev libllvmspirvlib19.1 libllvmspirvlib-19-dev llvm-spirv-19 \
-            glslang-tools glslang-dev spirv-tools spirv-tools-dev spirv-headers \
+            glslang-tools spirv-tools spirv-headers \
             python3-venv python3-pip python3-mako python3-markupsafe \
             zlib1g-dev libncurses-dev libffi-dev libxml2-dev libdrm-dev libudev-dev
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
-          for tool in clang-18 clang++-18 llvm-nm-18 llvm-config-19 meson ninja cmake; do
+          for tool in clang-18 clang++-18 llvm-nm-18 llvm-config-19 ninja cmake; do
             command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }
           done
 
@@ -64,7 +64,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv build/ps5/venv
-          build/ps5/venv/bin/python -m pip install --disable-pip-version-check --quiet packaging mako pyyaml
+          build/ps5/venv/bin/python -m pip install --disable-pip-version-check --quiet \
+            packaging mako pyyaml meson==1.12.1
+          build/ps5/venv/bin/meson --version
           echo "$PWD/build/ps5/venv/bin" >> "$GITHUB_PATH"
 
       - name: Refuse private game inputs and generated game code
