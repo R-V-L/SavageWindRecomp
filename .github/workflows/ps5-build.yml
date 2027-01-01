@@ -49,9 +49,9 @@ jobs:
             clang-18 clang++-18 lld-18 llvm-18 llvm-18-dev llvm-18-linker-tools llvm-18-runtime \
             libclang-18-dev libclang-common-18-dev libclang-rt-18-dev libclang-cpp18 libclang1-18 libllvm18 \
             clang-19 llvm-19 llvm-19-dev llvm-19-tools llvm-19-linker-tools llvm-19-runtime \
-            libclang-19-dev libclang-19-dev libclang-common-19-dev libclang-cpp19 libllvm19 \
+            libclang-19-dev libclang-common-19-dev libclang-cpp19 libllvm19 \
             libclc-19 libclc-19-dev libllvmspirvlib19.1 libllvmspirvlib-19-dev llvm-spirv-19 \
-            glslang-tools spirv-tools spirv-headers \
+            glslang-tools glslang-dev spirv-tools spirv-tools-dev spirv-headers \
             python3-venv python3-pip python3-mako python3-markupsafe \
             zlib1g-dev libncurses-dev libffi-dev libxml2-dev libdrm-dev libudev-dev
           sudo apt-get clean
