@@ -29,8 +29,13 @@ else
     [[ -f $root/build/ps5/capstone/libcapstone.a ]] || bash ps5/tools/build-capstone-ps5.sh
 fi
 package="$root/build/ps5/importer/ps5-build"
-[[ -f $package/build.ninja ]] || bash ps5/tools/build-importer.sh
-PS5_PAYLOAD_SDK="$sdk" cmake --build "$package" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-package
+if [[ ${PS5_REUSE_IMPORTER:-0} == 1 && -f $package/libsavagewind-package.a &&
+      -d $root/build/ps5/importer/nstool-source/deps/libmbedtls/include ]]; then
+    echo "importer: reusing cached build" >&2
+else
+    [[ -f $package/build.ninja ]] || bash ps5/tools/build-importer.sh
+    PS5_PAYLOAD_SDK="$sdk" cmake --build "$package" -j"${PS5_BUILD_JOBS:-$(nproc)}" --target savagewind-package
+fi
 ns="$root/build/ps5/importer/nstool-source/deps"
 # zlib's headers; its code is the RADV archive's (Mesa's zlib 1.3.1 subproject, linked whole: same API and ABI)
 zlib="$root/../forever/PS5_Vulkan/.deps/native/zlib/zlib-1.3.2"
@@ -43,7 +48,13 @@ radv_pin=$(awk '$1 == "radv-archive" { print $3 }' ps5/deps.lock)
     { echo "RADV archive $radv/libvulkan_radeon.ps5.a does not match ps5/deps.lock" >&2; exit 1; }
 shaderc=$(bash ps5/tools/build-shaderc.sh)
 # HD UI generation: pinned ncnn, public model and BC7 encoder.
-ncnn=$(bash ps5/tools/build-ncnn.sh)
+if [[ -n ${PS5_REUSE_NCNN:-} && -f ${PS5_REUSE_NCNN}/src/.savagewind-patched &&
+      -f ${PS5_REUSE_NCNN}/build/src/libncnn.a ]]; then
+    echo "ncnn: reusing cached build" >&2
+    ncnn=$PS5_REUSE_NCNN
+else
+    ncnn=$(bash ps5/tools/build-ncnn.sh)
+fi
 mapfile -t hdui < <(bash ps5/tools/setup-hd-ui.sh)
 [[ ${#hdui[@]} == 2 ]] || { echo "ps5/tools/setup-hd-ui.sh failed" >&2; exit 1; }
 bc7=${hdui[0]}
