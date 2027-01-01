@@ -64,6 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv build/ps5/venv
+          build/ps5/venv/bin/python -m pip install --disable-pip-version-check --quiet packaging mako
           echo "$PWD/build/ps5/venv/bin" >> "$GITHUB_PATH"
 
       - name: Refuse private game inputs and generated game code
