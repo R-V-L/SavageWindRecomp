@@ -192,6 +192,14 @@ jobs:
           if [[ -d .deps/ps5/shaderc && ! -f build/ps5/shaderc/src/third_party/glslang/glslang/Public/ShaderLang.h ]]; then
             rm -rf -- .deps/ps5/shaderc build/ps5/shaderc
           fi
+          # Restored files keep their old mtimes; make build products newer than fresh checkout sources.
+          if [[ -d build/ps5/importer/ps5-build ]]; then
+            find build/ps5/importer/ps5-build -type f -exec touch {} +
+          fi
+          if [[ -d build/ps5/ncnn ]]; then
+            find build/ps5/ncnn -type f -path '*/src/*' -exec touch -t 200001010000 {} +
+            find build/ps5/ncnn -type f -path '*/build/*' -exec touch {} +
+          fi
 
       - name: Restore pinned LLVM build cache
         id: llvm-cache
