@@ -11,6 +11,7 @@
 #include "../runtime/game_flags.h"
 #include "../runtime/game_sites.h"
 #include "../runtime/hle.h"
+#include "../runtime/settings.h"
 #include "ps5_storage_mock.h"
 
 GameSites g_site;
@@ -19,6 +20,8 @@ void guest_call(Cpu *c, uint64_t addr) { (void)c; (void)addr; }
 
 static char g_root[256];
 static char g_save[512];
+Settings g_settings;
+void settings_save(void) {}
 
 const char *rt_data_root(void) { return g_root; }
 const char *sp_session_save_dir(void) { return g_save; }

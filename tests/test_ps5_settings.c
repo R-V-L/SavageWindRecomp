@@ -18,6 +18,12 @@ const int g_nvoice_languages = 1;
 const char *rt_data_root(void) { return ""; }
 bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
+void bind_settings_begin(void) {}
+void bind_settings_loaded(void) {}
+const int g_light_colour_count = 2;
+int *light_colour_fields(int kind) { (void)kind; static int fields[4]; return fields; }
+const char *look_id(int i) { (void)i; return "off"; }
+int look_index(const char *id) { (void)id; return 0; }
 bool fsr3_upscaler_enabled(void) { return false; }
 float winsize_refresh_rate(void) { return 60.0f; }
 bool rtr_supported(void) { return false; }
